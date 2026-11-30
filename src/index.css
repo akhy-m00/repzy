@@ -87,7 +87,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* iOS Safari safe viewport lock: overflow-x: clip on html ONLY (never overflow-x: hidden on body) */
+/* Native iOS App-Shell lock when inside main app (prevents body scroll & bottom bar gap) */
 html {
   margin: 0;
   padding: 0;
@@ -102,6 +102,15 @@ body,
   padding: 0;
   max-width: 100%;
   min-height: 100dvh;
+}
+
+html[data-view="app"],
+html[data-view="app"] body,
+html[data-view="app"] #root {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--bg-main);
 }
 
 html,

@@ -130,7 +130,7 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
                 }}
               />
             </div>
-            <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--text-secondary)] tabular-nums">
               <span>Actuel : {profile.poidsActuelKg} kg</span>
               <span>
                 {roadmap.dureeTotaleSemaines} semaines · Fin estimée{' '}
@@ -142,29 +142,29 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
           </div>
 
           <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-              <p className="text-[11px] text-[var(--text-secondary)]">
+            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] min-w-0">
+              <p className="text-[11px] text-[var(--text-secondary)] truncate">
                 Écart total
               </p>
-              <p className="text-sm font-bold tabular-nums mt-0.5">
+              <p className="text-sm font-bold tabular-nums mt-0.5 truncate">
                 {roadmap.ecartTotalKg >= 0 ? '+' : ''}
                 {roadmap.ecartTotalKg} kg
               </p>
             </div>
-            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-              <p className="text-[11px] text-[var(--text-secondary)]">
+            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] min-w-0">
+              <p className="text-[11px] text-[var(--text-secondary)] truncate">
                 Rythme cible
               </p>
-              <p className="text-sm font-bold tabular-nums mt-0.5">
+              <p className="text-sm font-bold tabular-nums mt-0.5 truncate">
                 {plan.rythmeHebdoEffectifKg >= 0 ? '+' : ''}
                 {plan.rythmeHebdoEffectifKg} kg/sem
               </p>
             </div>
-            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-              <p className="text-[11px] text-[var(--text-secondary)]">
+            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] min-w-0">
+              <p className="text-[11px] text-[var(--text-secondary)] truncate">
                 Apport visé
               </p>
-              <p className="text-sm font-bold tabular-nums mt-0.5 text-[var(--accent)]">
+              <p className="text-sm font-bold tabular-nums mt-0.5 text-[var(--accent)] truncate">
                 {plan.macros.caloriesCibles} kcal
               </p>
             </div>

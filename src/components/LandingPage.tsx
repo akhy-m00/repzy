@@ -211,9 +211,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   };
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[var(--bg-main)] text-[var(--text-primary)] repzy-arch-grid">
+    <div className="min-h-dvh overflow-y-auto overflow-x-hidden flex flex-col bg-[var(--bg-main)] text-[var(--text-primary)] repzy-arch-grid">
       {/* Header épuré */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--nav-bg)] backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--nav-bg)] backdrop-blur-md pt-[env(safe-area-inset-top)]">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
           <div className="relative flex items-center">
             <span

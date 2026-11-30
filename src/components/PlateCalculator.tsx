@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, Disc, X } from 'lucide-react';
 import {
   calculateBarbellPlates,
@@ -44,14 +45,20 @@ export const PlateCalculator: React.FC<PlateCalculatorProps> = ({
     [targetWeight, barWeight]
   );
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="plate-calc-title"
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
-      <div className="w-full max-w-md rounded-2xl bg-[#080808] border border-[#1C1C1C] text-white p-5 space-y-4 repzy-view-enter">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-md max-h-[85dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[#080808] border border-[#1C1C1C] text-white p-5 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-4 repzy-view-enter"
+      >
         <div className="flex items-start justify-between gap-2">
           <div>
             <p className="text-[11px] uppercase tracking-wider font-bold text-[#4EE388] flex items-center gap-1.5">
@@ -72,7 +79,7 @@ export const PlateCalculator: React.FC<PlateCalculatorProps> = ({
         </div>
 
         {/* Sélecteur poids total & poids de barre */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label
               htmlFor="plate-target-kg"
@@ -84,7 +91,7 @@ export const PlateCalculator: React.FC<PlateCalculatorProps> = ({
               <button
                 type="button"
                 onClick={() => setTargetWeight((w) => Math.max(0, w - 2.5))}
-                className="px-2.5 py-2 rounded-lg bg-[#262626] text-xs font-bold hover:bg-zinc-700 cursor-pointer"
+                className="px-2.5 py-2 rounded-lg bg-[#262626] text-xs font-bold hover:bg-zinc-700 cursor-pointer shrink-0"
               >
                 -2.5
               </button>
@@ -95,12 +102,12 @@ export const PlateCalculator: React.FC<PlateCalculatorProps> = ({
                 min={0}
                 value={targetWeight}
                 onChange={(e) => setTargetWeight(Math.max(0, Number(e.target.value)))}
-                className="w-full bg-[#141414] border border-[#2A2A2A] rounded-lg py-2 text-center font-extrabold text-sm tabular-nums text-white focus:outline-none focus:border-[#4EE388]"
+                className="w-full min-w-0 bg-[#141414] border border-[#2A2A2A] rounded-lg py-2 text-center font-extrabold text-base tabular-nums text-white focus:outline-none focus:border-[#4EE388]"
               />
               <button
                 type="button"
                 onClick={() => setTargetWeight((w) => w + 2.5)}
-                className="px-2.5 py-2 rounded-lg bg-[#262626] text-xs font-bold hover:bg-zinc-700 cursor-pointer"
+                className="px-2.5 py-2 rounded-lg bg-[#262626] text-xs font-bold hover:bg-zinc-700 cursor-pointer shrink-0"
               >
                 +2.5
               </button>
@@ -229,7 +236,8 @@ export const PlateCalculator: React.FC<PlateCalculatorProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 

@@ -59,10 +59,10 @@ const MORPHOLOGIES: Array<{
 ];
 
 const ACTIVITES: Array<{ value: NiveauActivite; label: string; coeff: string }> = [
-  { value: 'sedentaire', label: 'Sédentaire (bureau, peu de marche)', coeff: '×1.20' },
-  { value: 'leger', label: 'Léger (1–2 séances / semaine)', coeff: '×1.375' },
-  { value: 'modere', label: 'Modéré (3–5 séances / semaine)', coeff: '×1.55' },
-  { value: 'intense', label: 'Intense (6–7 séances / travail physique)', coeff: '×1.725' },
+  { value: 'sedentaire', label: 'Sédentaire • Peu d’exercice', coeff: '×1.2' },
+  { value: 'leger', label: 'Léger • 1-2 séances/sem', coeff: '×1.375' },
+  { value: 'modere', label: 'Modéré • 3-5 séances/sem', coeff: '×1.55' },
+  { value: 'intense', label: 'Intense • 6-7 séances/sem', coeff: '×1.725' },
 ];
 
 const OBJECTIFS: Array<{ value: ObjectifSportif; label: string }> = [
@@ -151,21 +151,21 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
     <div className="space-y-5">
       {/* Carte Résumé Physiologique en Temps Réel */}
       <section className="repzy-card p-5 space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
               Cible Journalière Calculée
             </p>
-            <div className="flex items-baseline gap-2 mt-1">
-              <span className="text-4xl font-extrabold tracking-tight tabular-nums text-[var(--accent)]">
+            <div className="flex items-baseline gap-1.5 sm:gap-2 mt-1">
+              <span className="text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums text-[var(--accent)]">
                 {caloriesDisplay}
               </span>
-              <span className="text-sm font-semibold text-[var(--text-secondary)]">
+              <span className="text-xs sm:text-sm font-semibold text-[var(--text-secondary)]">
                 kcal / jour
               </span>
             </div>
           </div>
-          <div className="text-right text-xs space-y-1.5 tabular-nums">
+          <div className="text-right text-[11px] sm:text-xs space-y-1.5 tabular-nums shrink-0">
             <div className="px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] font-medium">
               <TermHint term="BMR" showParenthesis={false} /> :{' '}
               <span className="font-bold">{bmrDisplay}</span> kcal
@@ -241,51 +241,51 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5 pt-1">
-            <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-              <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+          <div className="grid grid-cols-3 gap-2 sm:gap-2.5 pt-1">
+            <div className="p-2.5 sm:p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] min-w-0">
+              <div className="flex items-center gap-1 text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
                 <span
-                  className="w-2 h-2 rounded-full"
+                  className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: 'var(--accent)' }}
                 />
-                Protéines
+                <span className="truncate">Protéines</span>
               </div>
-              <p className="text-lg font-extrabold tabular-nums mt-0.5">
+              <p className="text-base sm:text-lg font-extrabold tabular-nums mt-0.5">
                 {protG} g
               </p>
-              <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              <p className="text-[10px] sm:text-[11px] text-[var(--text-muted)] tabular-nums truncate">
                 {protKcal} kcal ({pctProt}%)
               </p>
             </div>
 
-            <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-              <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+            <div className="p-2.5 sm:p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] min-w-0">
+              <div className="flex items-center gap-1 text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
                 <span
-                  className="w-2 h-2 rounded-full"
+                  className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: '#F59E0B' }}
                 />
-                Lipides
+                <span className="truncate">Lipides</span>
               </div>
-              <p className="text-lg font-extrabold tabular-nums mt-0.5">
+              <p className="text-base sm:text-lg font-extrabold tabular-nums mt-0.5">
                 {lipG} g
               </p>
-              <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              <p className="text-[10px] sm:text-[11px] text-[var(--text-muted)] tabular-nums truncate">
                 {lipKcal} kcal ({pctLip}%)
               </p>
             </div>
 
-            <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-              <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+            <div className="p-2.5 sm:p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] min-w-0">
+              <div className="flex items-center gap-1 text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
                 <span
-                  className="w-2 h-2 rounded-full"
+                  className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: '#38BDF8' }}
                 />
-                Glucides
+                <span className="truncate">Glucides</span>
               </div>
-              <p className="text-lg font-extrabold tabular-nums mt-0.5">
+              <p className="text-base sm:text-lg font-extrabold tabular-nums mt-0.5">
                 {glucG} g
               </p>
-              <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              <p className="text-[10px] sm:text-[11px] text-[var(--text-muted)] tabular-nums truncate">
                 {glucKcal} kcal ({pctGluc}%)
               </p>
             </div>

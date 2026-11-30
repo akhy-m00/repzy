@@ -53,7 +53,7 @@ export const ExerciseLabel: React.FC<ExerciseLabelProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full sm:max-w-lg max-h-[88dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-primary)] p-5 space-y-4 repzy-tab-enter"
+              className="w-full sm:max-w-lg max-h-[85dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-primary)] p-5 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-4 repzy-tab-enter"
             >
               {/* En-tête fiche pratique */}
               <div className="flex items-start justify-between gap-3">

@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Calendar,
@@ -82,6 +81,7 @@ export default function App() {
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [toast, setToast] = useState<string | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const [installModalOpen, setInstallModalOpen] = useState<boolean>(false);
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -147,6 +147,13 @@ export default function App() {
   }, [refreshAll]);
 
   useEffect(() => {
+    document.documentElement.dataset.view = view;
+    return () => {
+      delete document.documentElement.dataset.view;
+    };
+  }, [view]);
+
+  useEffect(() => {
     const onOnline = () => setIsOffline(false);
     const onOffline = () => setIsOffline(true);
     const onBeforeInstallPrompt = (e: Event) => {
@@ -202,7 +209,7 @@ export default function App() {
 
   const handleSelectTab = (tab: TabKey) => {
     setActiveTab(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleEnterApp = async (
@@ -217,7 +224,9 @@ export default function App() {
     }
     setActiveTab(initialTab);
     setView('app');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    requestAnimationFrame(() => {
+      mainScrollRef.current?.scrollTo({ top: 0 });
+    });
   };
 
   const handleReturnLanding = () => {
@@ -419,11 +428,11 @@ export default function App() {
 
   return (
     <>
-      {/* Conteneur principal sans transform/overflow pour ne jamais casser position:fixed */}
-      <div className="min-h-dvh flex flex-col bg-[var(--bg-main)] text-[var(--text-primary)]">
-        {/* En-tête compact de l'application */}
-        <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--nav-bg)] backdrop-blur-md">
-          <div className="max-w-2xl mx-auto px-4 h-14 flex items-center justify-between gap-2">
+      {/* Architecture App Shell fixe plein écran (iOS Safari & PWA) */}
+      <div className="fixed inset-0 flex flex-col w-full h-dvh overflow-hidden bg-[var(--bg-main)] text-[var(--text-primary)]">
+        {/* 1. En-tête supérieur fixe avec safe-area-inset-top */}
+        <header className="shrink-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-main)] pt-[max(0.75rem,env(safe-area-inset-top))]">
+          <div className="max-w-2xl mx-auto px-4 h-12 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
@@ -499,9 +508,13 @@ export default function App() {
           </div>
         )}
 
-        {/* Contenu principal avec pb-32 pour que la barre fixe ne masque jamais rien */}
-        <main className="flex-1 max-w-2xl w-full mx-auto px-4 pt-4 pb-32">
-          <div key={activeTab} className="repzy-tab-enter">
+        {/* 2. Zone centrale défilante (SEULE cette zone défile) */}
+        <main
+          ref={mainScrollRef}
+          className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain pb-8"
+        >
+          <div className="max-w-2xl w-full mx-auto px-4 pt-4">
+            <div key={activeTab} className="repzy-tab-enter">
             {activeTab === 'profile' && (
               <ProfileTab
                 profile={profile}
@@ -610,62 +623,55 @@ export default function App() {
             )}
           </div>
 
-          {/* Signature officielle dans la zone défilante, au-dessus du pb-28 */}
-          <footer className="mt-10 pt-5 border-t border-[var(--border-subtle)] text-center space-y-1 text-xs text-[var(--text-secondary)]">
-            <p className="font-light">
-              Développé et conçu par{' '}
-              <span className="font-semibold text-[var(--text-primary)] inline-flex items-center gap-1">
-                El Hadji Mor Ndiaye
-                <span
-                  aria-hidden="true"
-                  className="inline-block w-1.5 h-1.5 rounded-full bg-[#4EE388]"
-                />
-              </span>
-            </p>
-            <p className="text-[11px] opacity-75">REPZY • Projet Open-Source</p>
-          </footer>
+            {/* Signature officielle en bas de la zone défilante */}
+            <footer className="mt-10 pt-5 border-t border-[var(--border-subtle)] text-center space-y-1 text-xs text-[var(--text-secondary)]">
+              <p className="font-light">
+                Développé et conçu par{' '}
+                <span className="font-semibold text-[var(--text-primary)] inline-flex items-center gap-1">
+                  El Hadji Mor Ndiaye
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-1.5 h-1.5 rounded-full bg-[#4EE388]"
+                  />
+                </span>
+              </p>
+              <p className="text-[11px] opacity-75">REPZY • Projet Open-Source</p>
+            </footer>
+          </div>
         </main>
-      </div>
 
-      {/* Barre de navigation inférieure rendue via Portal dans document.body (ancrage strict iOS Safari) */}
-      {typeof document !== 'undefined' &&
-        createPortal(
-          <nav
-            aria-label="Navigation principale"
-            style={{
-              transform: 'translate3d(0,0,0)',
-              WebkitTransform: 'translate3d(0,0,0)',
-            }}
-            className="fixed bottom-0 left-0 right-0 z-50 border-t border-[var(--border-subtle)] bg-[var(--nav-bg)] backdrop-blur-md pb-[max(0.5rem,env(safe-area-inset-bottom))]"
-          >
-            <div className="max-w-2xl mx-auto grid grid-cols-5 px-1 pt-1.5">
-              {TABS.map(({ key, label, icon: Icon }) => {
-                const active = activeTab === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => handleSelectTab(key)}
-                    aria-current={active ? 'page' : undefined}
-                    className={`min-h-12 flex flex-col items-center justify-center gap-1 rounded-xl transition cursor-pointer ${
-                      active
-                        ? 'text-[var(--accent)]'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Icon
-                      className={`w-5 h-5 ${active ? 'stroke-[2.5]' : 'stroke-[2]'}`}
-                    />
-                    <span className="text-[11px] font-bold leading-none">
-                      {label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </nav>,
-          document.body
-        )}
+        {/* 3. Barre de navigation inférieure collée physiquement en bas de l'App Shell */}
+        <nav
+          aria-label="Navigation principale"
+          className="shrink-0 z-30 w-full border-t border-[var(--border-subtle)] bg-[var(--bg-main)] pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        >
+          <div className="max-w-2xl mx-auto grid grid-cols-5 px-1">
+            {TABS.map(({ key, label, icon: Icon }) => {
+              const active = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleSelectTab(key)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`min-h-12 flex flex-col items-center justify-center gap-1 rounded-xl transition cursor-pointer ${
+                    active
+                      ? 'text-[var(--accent)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Icon
+                    className={`w-5 h-5 ${active ? 'stroke-[2.5]' : 'stroke-[2]'}`}
+                  />
+                  <span className="text-[11px] font-bold leading-none">
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
 
       <InstallDemoModal
         open={installModalOpen}

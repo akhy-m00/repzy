@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Award,
   Check,
@@ -1075,8 +1076,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                       </div>
 
                       {/* Contrôles tactiles larges une main : Charge (-2.5 / +2.5) & Réalisé (-1 / +1) */}
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div className="flex items-center justify-between gap-1 p-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                      <div className="grid grid-cols-2 gap-1.5 sm:gap-2.5">
+                        <div className="flex items-center justify-between gap-1 p-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] min-w-0">
                           <button
                             type="button"
                             onClick={() => {
@@ -1092,11 +1093,11 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                               });
                             }}
                             aria-label="Retirer 2.5 kg"
-                            className="h-9 px-2 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold tabular-nums cursor-pointer active:scale-95"
+                            className="h-9 px-1.5 sm:px-2 rounded-md bg-[var(--bg-elevated)] text-[11px] sm:text-xs font-extrabold tabular-nums cursor-pointer active:scale-95 shrink-0"
                           >
                             -2.5
                           </button>
-                          <div className="text-center">
+                          <div className="text-center min-w-0 flex-1">
                             <input
                               type="number"
                               step="0.5"
@@ -1112,7 +1113,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                                   completedWeight: v,
                                 });
                               }}
-                              className="w-14 bg-transparent text-center font-black text-sm tabular-nums focus:outline-none"
+                              className="w-full min-w-0 bg-transparent text-center font-black text-base sm:text-sm tabular-nums focus:outline-none"
                             />
                             <span className="block text-[9px] text-[var(--text-muted)] uppercase">
                               kg
@@ -1130,13 +1131,13 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                               });
                             }}
                             aria-label="Ajouter 2.5 kg"
-                            className="h-9 px-2 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold tabular-nums cursor-pointer active:scale-95"
+                            className="h-9 px-1.5 sm:px-2 rounded-md bg-[var(--bg-elevated)] text-[11px] sm:text-xs font-extrabold tabular-nums cursor-pointer active:scale-95 shrink-0"
                           >
                             +2.5
                           </button>
                         </div>
 
-                        <div className="flex items-center justify-between gap-1 p-1 rounded-lg bg-[var(--bg-card)] border border-[var(--accent)]/35">
+                        <div className="flex items-center justify-between gap-1 p-1 rounded-lg bg-[var(--bg-card)] border border-[var(--accent)]/35 min-w-0">
                           <button
                             type="button"
                             onClick={() => {
@@ -1146,11 +1147,11 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                               });
                             }}
                             aria-label="Retirer 1 répétition"
-                            className="h-9 px-2.5 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold tabular-nums cursor-pointer active:scale-95"
+                            className="h-9 px-2 sm:px-2.5 rounded-md bg-[var(--bg-elevated)] text-[11px] sm:text-xs font-extrabold tabular-nums cursor-pointer active:scale-95 shrink-0"
                           >
                             -1
                           </button>
-                          <div className="text-center">
+                          <div className="text-center min-w-0 flex-1">
                             <input
                               type="number"
                               min={0}
@@ -1164,7 +1165,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                                   ),
                                 })
                               }
-                              className="w-12 bg-transparent text-center font-black text-sm tabular-nums text-[var(--accent)] focus:outline-none"
+                              className="w-full min-w-0 bg-transparent text-center font-black text-base sm:text-sm tabular-nums text-[var(--accent)] focus:outline-none"
                             />
                             <span className="block text-[9px] text-[var(--text-muted)] uppercase">
                               réalisé
@@ -1179,7 +1180,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                               });
                             }}
                             aria-label="Ajouter 1 répétition"
-                            className="h-9 px-2.5 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold tabular-nums cursor-pointer active:scale-95"
+                            className="h-9 px-2 sm:px-2.5 rounded-md bg-[var(--bg-elevated)] text-[11px] sm:text-xs font-extrabold tabular-nums cursor-pointer active:scale-95 shrink-0"
                           >
                             +1
                           </button>
@@ -1325,14 +1326,20 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       )}
 
       {/* Modale — Rapport de Séance du Jour */}
-      {summaryModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="session-report-title"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div className="repzy-card max-w-lg w-full max-h-[88dvh] overflow-y-auto p-5 space-y-4 repzy-view-enter">
+      {summaryModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="session-report-title"
+            onClick={() => setSummaryModal(null)}
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="repzy-card max-w-lg w-full max-h-[85dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-5 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-4 repzy-view-enter"
+            >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
@@ -1458,7 +1465,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
               Fermer le bilan
             </button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
