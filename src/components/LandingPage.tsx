@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   Code2,
+  Download,
   Dumbbell,
   Flame,
   Lock,
@@ -38,6 +39,7 @@ interface LandingPageProps {
   onToggleTheme: () => void;
   userName: string | null;
   onSaveFirstName: (firstName: string) => Promise<void>;
+  onOpenInstallModal: () => void;
   onEnterApp: (
     initialTab?: 'profile' | 'roadmap' | 'calendar' | 'workout' | 'stats'
   ) => void;
@@ -161,6 +163,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onToggleTheme,
   userName,
   onSaveFirstName,
+  onOpenInstallModal,
   onEnterApp,
 }) => {
   const [nameInput, setNameInput] = useState('');
@@ -220,15 +223,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {userName && (
-              <button
-                type="button"
-                onClick={() => onEnterApp('workout')}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 min-h-11 rounded-xl text-xs font-bold bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90 transition cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" /> Lancer ma séance
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onOpenInstallModal}
+              className="repzy-btn-secondary px-3 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span className="hidden xs:inline sm:inline">Télécharger l’app</span>
+              <span className="sm:hidden">App</span>
+            </button>
 
             {userName && (
               <button

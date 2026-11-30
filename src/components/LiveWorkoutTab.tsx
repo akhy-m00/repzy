@@ -765,13 +765,14 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       </section>
 
       {/* ====================================================================
-       * BARRE CHRONOMÈTRE DE REPOS + ALERTE SONORE/HAPTIQUE + DISCIPLINE LIVE
+       * BARRE CHRONOMÈTRE DE REPOS (2 LIGNES PROPRES SUR MOBILE, ZÉRO DÉBORDEMENT)
        * ==================================================================== */}
-      <section className="repzy-card p-3.5 sticky top-14 z-20 backdrop-blur-md">
+      <section className="repzy-card p-3.5 sticky top-14 z-20 backdrop-blur-md space-y-2.5">
+        {/* Ligne 1 : Chrono + REPOS + 02:30 à gauche ; Go + Reset à droite */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                 timerRunning
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                   : 'bg-[var(--bg-elevated)] text-[var(--accent)]'
@@ -779,8 +780,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
             >
               <Timer className="w-5 h-5" />
             </div>
-            <div>
-              <p className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+            <div className="min-w-0">
+              <p className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)] truncate">
                 Repos ({profile.morphologie})
               </p>
               <p className="text-xl font-extrabold tabular-nums leading-tight">
@@ -789,43 +790,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSoundEnabled((v) => !v)}
-              aria-label={
-                soundEnabled
-                  ? 'Désactiver le bip de fin de repos'
-                  : 'Activer le bip de fin de repos'
-              }
-              title={soundEnabled ? 'Bip sonore actif' : 'Bip sonore coupé'}
-              className={`repzy-btn-secondary p-1.5 cursor-pointer ${
-                soundEnabled ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
-              }`}
-            >
-              {soundEnabled ? (
-                <Volume2 className="w-3.5 h-3.5" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setRestSecondsLeft((s) => Math.max(0, s - 15))}
-              className="repzy-btn-secondary px-2 py-1.5 text-xs tabular-nums cursor-pointer"
-            >
-              -15s
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setRestSecondsLeft((s) => s + 15);
-                setRestDuration((d) => Math.max(d, restSecondsLeft + 15));
-              }}
-              className="repzy-btn-secondary px-2 py-1.5 text-xs tabular-nums cursor-pointer"
-            >
-              +15s
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -839,9 +804,9 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                   );
                 }
               }}
-              className="repzy-btn-primary px-3 py-1.5 text-xs flex items-center gap-1 cursor-pointer"
+              className="repzy-btn-primary px-4 min-h-11 text-xs flex items-center gap-1.5 cursor-pointer"
             >
-              <Play className="w-3 h-3" />
+              <Play className="w-3.5 h-3.5" />
               {timerRunning ? 'Pause' : 'Go'}
             </button>
             <button
@@ -852,14 +817,57 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                 setRestDuration(trainingRec.reposSecondes);
               }}
               aria-label="Réinitialiser le chronomètre de repos"
-              className="repzy-btn-secondary p-1.5 cursor-pointer"
+              className="repzy-btn-secondary w-11 min-h-11 flex items-center justify-center cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <div className="h-1.5 w-full rounded-full bg-[var(--bg-elevated)] overflow-hidden mt-2.5">
+        {/* Ligne 2 : -15s, +15s et Son répartis équitablement */}
+        <div className="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => setRestSecondsLeft((s) => Math.max(0, s - 15))}
+            className="repzy-btn-secondary min-h-10 text-xs tabular-nums flex items-center justify-center cursor-pointer"
+          >
+            -15s
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRestSecondsLeft((s) => s + 15);
+              setRestDuration((d) => Math.max(d, restSecondsLeft + 15));
+            }}
+            className="repzy-btn-secondary min-h-10 text-xs tabular-nums flex items-center justify-center cursor-pointer"
+          >
+            +15s
+          </button>
+          <button
+            type="button"
+            onClick={() => setSoundEnabled((v) => !v)}
+            aria-label={
+              soundEnabled
+                ? 'Désactiver le bip de fin de repos'
+                : 'Activer le bip de fin de repos'
+            }
+            className={`repzy-btn-secondary min-h-10 text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
+              soundEnabled ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+            }`}
+          >
+            {soundEnabled ? (
+              <>
+                <Volume2 className="w-3.5 h-3.5" /> Son actif
+              </>
+            ) : (
+              <>
+                <VolumeX className="w-3.5 h-3.5" /> Muet
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="h-1.5 w-full rounded-full bg-[var(--bg-elevated)] overflow-hidden">
           <div
             className="h-full transition-all duration-300"
             style={{
@@ -869,7 +877,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
           />
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px] text-[var(--text-secondary)] tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums">
           <span>
             Séries :{' '}
             <strong className="text-[var(--text-primary)]">
@@ -917,7 +925,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
           </button>
         </div>
       ) : (
-        <div className="flex gap-2 overflow-x-auto pb-1">
+        <div className="flex justify-start overflow-x-auto px-1 gap-2 pb-1">
           {PROGRAMMES_DEFAUT.map((prog) => {
             const active = prog.id === selectedProgrammeId;
             return (
@@ -1067,7 +1075,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                       </div>
 
                       {/* Contrôles tactiles larges une main : Charge (-2.5 / +2.5) & Réalisé (-1 / +1) */}
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-2 gap-2.5">
                         <div className="flex items-center justify-between gap-1 p-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
                           <button
                             type="button"

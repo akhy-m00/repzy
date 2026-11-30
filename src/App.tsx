@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BarChart3,
   Calendar,
+  Download,
   Dumbbell,
   Home,
   Map,
@@ -34,6 +36,10 @@ import { RoadmapTab } from './components/RoadmapTab';
 import { CalendarTab } from './components/CalendarTab';
 import { LiveWorkoutTab } from './components/LiveWorkoutTab';
 import { StatsTab } from './components/StatsTab';
+import {
+  InstallDemoModal,
+  type BeforeInstallPromptEvent,
+} from './components/InstallDemoModal';
 
 type TabKey = 'profile' | 'roadmap' | 'calendar' | 'workout' | 'stats';
 type ViewMode = 'landing' | 'app';
@@ -68,6 +74,16 @@ export default function App() {
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [toast, setToast] = useState<string | null>(null);
+  const [installModalOpen, setInstallModalOpen] = useState<boolean>(false);
+  const [deferredPrompt, setDeferredPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true
+    );
+  });
 
   const personalizedName = hasPersonalizedName(profile)
     ? profile!.nom.trim()
@@ -122,13 +138,41 @@ export default function App() {
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
     const onOffline = () => setIsOffline(true);
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setIsStandalone(true);
+      setDeferredPrompt(null);
+      setInstallModalOpen(false);
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    window.addEventListener('appinstalled', onAppInstalled);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', onAppInstalled);
     };
   }, []);
+
+  const handleTriggerDirectInstall = async () => {
+    if (!deferredPrompt) return;
+    try {
+      await deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setIsStandalone(true);
+        setInstallModalOpen(false);
+      }
+      setDeferredPrompt(null);
+    } catch {
+      // Ignore prompt errors
+    }
+  };
 
   const handleSaveFirstName = async (firstName: string) => {
     try {
@@ -307,13 +351,23 @@ export default function App() {
 
   if (view === 'landing') {
     return (
-      <LandingPage
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        userName={personalizedName}
-        onSaveFirstName={handleSaveFirstName}
-        onEnterApp={handleEnterApp}
-      />
+      <>
+        <LandingPage
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          userName={personalizedName}
+          onSaveFirstName={handleSaveFirstName}
+          onOpenInstallModal={() => setInstallModalOpen(true)}
+          onEnterApp={handleEnterApp}
+        />
+        <InstallDemoModal
+          open={installModalOpen}
+          onClose={() => setInstallModalOpen(false)}
+          deferredPrompt={deferredPrompt}
+          onTriggerDirectInstall={handleTriggerDirectInstall}
+          isStandalone={isStandalone}
+        />
+      </>
     );
   }
 
@@ -354,7 +408,18 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setInstallModalOpen(true)}
+                aria-label="Télécharger l'application REPZY"
+                title="Télécharger l'app"
+                className="min-h-11 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)] hover:border-[var(--accent)] transition cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span className="hidden sm:inline">Télécharger l’app</span>
+              </button>
+
               <button
                 type="button"
                 onClick={handleReturnLanding}
@@ -396,8 +461,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Contenu principal avec pb-28 pour que la barre fixe ne masque jamais rien */}
-        <main className="flex-1 max-w-2xl w-full mx-auto px-4 pt-4 pb-28">
+        {/* Contenu principal avec pb-32 pour que la barre fixe ne masque jamais rien */}
+        <main className="flex-1 max-w-2xl w-full mx-auto px-4 pt-4 pb-32">
           <div key={activeTab} className="repzy-tab-enter">
             {activeTab === 'profile' && (
               <ProfileTab
@@ -475,37 +540,53 @@ export default function App() {
         </main>
       </div>
 
-      {/* Barre de navigation inférieure STRICTEMENT FIXE (hors de tout overflow/transform/filter) */}
-      <nav
-        aria-label="Navigation principale"
-        className="fixed bottom-0 left-0 right-0 z-50 border-t border-[var(--border-subtle)] bg-[var(--nav-bg)] backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
-      >
-        <div className="max-w-2xl mx-auto grid grid-cols-5 px-1 py-1.5">
-          {TABS.map(({ key, label, icon: Icon }) => {
-            const active = activeTab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => handleSelectTab(key)}
-                aria-current={active ? 'page' : undefined}
-                className={`min-h-12 flex flex-col items-center justify-center gap-1 rounded-xl transition cursor-pointer ${
-                  active
-                    ? 'text-[var(--accent)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon
-                  className={`w-5 h-5 ${active ? 'stroke-[2.5]' : 'stroke-[2]'}`}
-                />
-                <span className="text-[11px] font-bold leading-none">
-                  {label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {/* Barre de navigation inférieure rendue via Portal dans document.body (ancrage strict iOS Safari) */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <nav
+            aria-label="Navigation principale"
+            style={{
+              transform: 'translate3d(0,0,0)',
+              WebkitTransform: 'translate3d(0,0,0)',
+            }}
+            className="fixed bottom-0 left-0 right-0 z-50 border-t border-[var(--border-subtle)] bg-[var(--nav-bg)] backdrop-blur-md pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+          >
+            <div className="max-w-2xl mx-auto grid grid-cols-5 px-1 pt-1.5">
+              {TABS.map(({ key, label, icon: Icon }) => {
+                const active = activeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => handleSelectTab(key)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`min-h-12 flex flex-col items-center justify-center gap-1 rounded-xl transition cursor-pointer ${
+                      active
+                        ? 'text-[var(--accent)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-5 h-5 ${active ? 'stroke-[2.5]' : 'stroke-[2]'}`}
+                    />
+                    <span className="text-[11px] font-bold leading-none">
+                      {label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>,
+          document.body
+        )}
+
+      <InstallDemoModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        deferredPrompt={deferredPrompt}
+        onTriggerDirectInstall={handleTriggerDirectInstall}
+        isStandalone={isStandalone}
+      />
     </>
   );
 }

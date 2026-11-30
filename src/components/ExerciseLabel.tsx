@@ -225,7 +225,9 @@ export const ExerciseLabel: React.FC<ExerciseLabelProps> = ({
                 ({guide.shortHint})
               </span>
             )}
-            <BookOpen className="w-3.5 h-3.5 text-[var(--accent)] inline shrink-0 self-center" />
+            {!showHowToButton && (
+              <BookOpen className="w-3.5 h-3.5 text-[var(--accent)] inline shrink-0 self-center" />
+            )}
           </button>
 
           {showHowToButton && (

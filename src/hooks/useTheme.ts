@@ -13,7 +13,7 @@ function applyThemeToDOM(theme: ThemeMode): void {
   if (metaThemeColor) {
     metaThemeColor.setAttribute(
       'content',
-      theme === 'dark' ? '#141414' : '#FFFFFF'
+      theme === 'dark' ? '#000000' : '#FFFFFF'
     );
   }
   document.documentElement.dataset.theme = theme;

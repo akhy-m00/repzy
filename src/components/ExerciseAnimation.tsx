@@ -428,7 +428,7 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
       <div
         data-ex-mode="loop"
         aria-hidden="true"
-        className={`w-16 h-12 rounded-xl bg-[#141414] border border-[#2A2A2A] overflow-hidden shrink-0 flex items-center justify-center ${className}`}
+        className={`w-16 h-12 rounded-xl bg-[#000000] border border-[#1C1C1C] overflow-hidden shrink-0 flex items-center justify-center ${className}`}
       >
         <svg viewBox="0 0 220 132" className="w-full h-full">
           {renderScene()}
@@ -442,7 +442,7 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
       {/* Cadre technique sobre avec grille discrète */}
       <div
         data-ex-mode={mode}
-        className="relative w-full rounded-xl bg-[#141414] border border-[#2A2A2A] overflow-hidden"
+        className="relative w-full rounded-xl bg-[#000000] border border-[#1C1C1C] overflow-hidden"
       >
         <svg
           viewBox="0 0 220 132"

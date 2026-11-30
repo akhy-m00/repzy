@@ -20,8 +20,8 @@ export default defineConfig({
         short_name: 'REPZY',
         description:
           'Application PWA open-source et 100 % hors ligne pour le suivi sportif pas à pas en salle de sport.',
-        theme_color: '#141414',
-        background_color: '#141414',
+        theme_color: '#000000',
+        background_color: '#000000',
         display: 'standalone',
         orientation: 'portrait',
         lang: 'fr',

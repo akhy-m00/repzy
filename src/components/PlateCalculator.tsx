@@ -51,7 +51,7 @@ export const PlateCalculator: React.FC<PlateCalculatorProps> = ({
       aria-labelledby="plate-calc-title"
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-md rounded-2xl bg-[#1E1E1E] border border-[#2A2A2A] text-white p-5 space-y-4 repzy-view-enter">
+      <div className="w-full max-w-md rounded-2xl bg-[#080808] border border-[#1C1C1C] text-white p-5 space-y-4 repzy-view-enter">
         <div className="flex items-start justify-between gap-2">
           <div>
             <p className="text-[11px] uppercase tracking-wider font-bold text-[#4EE388] flex items-center gap-1.5">
@@ -131,7 +131,7 @@ export const PlateCalculator: React.FC<PlateCalculatorProps> = ({
         </div>
 
         {/* Schéma visuel proportionnel de la barre */}
-        <div className="p-4 rounded-xl bg-[#141414] border border-[#2A2A2A] space-y-3">
+        <div className="p-4 rounded-xl bg-[#000000] border border-[#1C1C1C] space-y-3">
           <div className="flex items-center justify-center min-h-[5.5rem] overflow-x-auto py-1">
             {/* Côté gauche (miroir) */}
             <div className="flex items-center gap-0.5 flex-row-reverse">
