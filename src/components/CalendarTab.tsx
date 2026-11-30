@@ -283,7 +283,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             void downloadWeeklyReportPDF(
               weeklyReport,
               profile,
-              badgesSummary
+              badgesSummary,
+              workouts,
+              cardioSessions
             ).catch(() => {});
           }}
           className="repzy-btn-primary w-full py-2.5 text-xs flex items-center justify-center gap-2 cursor-pointer"

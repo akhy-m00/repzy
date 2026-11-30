@@ -16,6 +16,15 @@ import type {
   VerdictHebdomadaire,
 } from './weeklyReportEngine';
 import type { StreaksAndBadgesSummary } from './badgesEngine';
+import type {
+  CardioSessionRecord,
+  SeanceEnregistree,
+} from '../services/storageService';
+import {
+  buildHonestCoachVerdict,
+  pickPrimaryProgressionSeries,
+  type ProgressionChartSeries,
+} from './progressionChart';
 
 export const PDF_PAGE_WIDTH_MM = 210;
 export const PDF_PAGE_HEIGHT_MM = 297;
@@ -179,6 +188,190 @@ function drawOlympicBarbellWatermark(doc: jsPDF): void {
   doc.roundedRect(184, barY - 4.2, 2.4, 10.6, 0.8, 0.8, 'F');
 }
 
+/**
+ * Icône vectorielle haltère minimaliste dessinée en jsPDF (pour encarts musculation).
+ */
+function drawDumbbellIcon(doc: jsPDF, x: number, y: number): void {
+  doc.setFillColor(78, 227, 136);
+  // Disques gauche
+  doc.roundedRect(x, y + 0.8, 1.3, 4.4, 0.4, 0.4, 'F');
+  doc.roundedRect(x + 1.6, y, 1.4, 6, 0.4, 0.4, 'F');
+  // Barre centrale
+  doc.rect(x + 3.0, y + 2.4, 4.0, 1.2, 'F');
+  // Disques droit
+  doc.roundedRect(x + 7.0, y, 1.4, 6, 0.4, 0.4, 'F');
+  doc.roundedRect(x + 8.7, y + 0.8, 1.3, 4.4, 0.4, 0.4, 'F');
+}
+
+/**
+ * Icône vectorielle chronomètre / piste dessinée en jsPDF (pour encarts cardio).
+ */
+function drawStopwatchIcon(doc: jsPDF, x: number, y: number): void {
+  doc.setDrawColor(78, 227, 136);
+  doc.setFillColor(78, 227, 136);
+  doc.setLineWidth(0.55);
+  // Bouton supérieur
+  doc.rect(x + 2.1, y, 1.8, 0.8, 'F');
+  // Cadran circulaire
+  doc.circle(x + 3.0, y + 3.6, 2.6, 'S');
+  // Aiguille
+  doc.line(x + 3.0, y + 3.6, x + 3.0, y + 2.0);
+  doc.line(x + 3.0, y + 3.6, x + 4.3, y + 4.1);
+}
+
+/**
+ * Dessine la courbe graphique vectorielle de progression directement dans le PDF
+ * à partir des données exactes de `progressionChart.ts`.
+ */
+function drawProgressionChartBlock(
+  doc: jsPDF,
+  series: ProgressionChartSeries,
+  x: number,
+  y: number,
+  w: number
+): number {
+  const isDown = series.trend === 'down';
+  const strokeRgb: [number, number, number] = isDown
+    ? [239, 68, 68] // #EF4444
+    : [78, 227, 136]; // #4EE388
+
+  if (!series.hasEnoughData) {
+    const h = 15;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, y, w, h, 2, 2, 'FD');
+    drawDumbbellIcon(doc, x + 4, y + 4.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(20, 20, 20);
+    doc.text('Courbe de Progression', x + 17, y + 7);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      sanitizePdfText(
+        `Disponible automatiquement dès la 2e séance enregistrée (${series.points.length}/2).`
+      ),
+      x + 17,
+      y + 12
+    );
+    return h;
+  }
+
+  const h = 44;
+  // Carte sombre OLED subtile pour correspondre au visuel de l'application
+  doc.setFillColor(13, 13, 13); // #0D0D0D
+  doc.setDrawColor(28, 28, 28); // #1C1C1C
+  doc.setLineWidth(0.35);
+  doc.roundedRect(x, y, w, h, 2.5, 2.5, 'FD');
+
+  // Titre + icône vectorielle à gauche
+  if (series.metric === 'cardio') {
+    drawStopwatchIcon(doc, x + 4, y + 3.5);
+  } else {
+    drawDumbbellIcon(doc, x + 4, y + 3.8);
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(255, 255, 255);
+  doc.text(sanitizePdfText(`Courbe de Progression • ${series.title}`), x + 16.5, y + 7.8);
+
+  // Badge de tendance en haut à droite
+  const badgeLabel = sanitizePdfText(
+    series.trend === 'up'
+      ? `+${Math.abs(series.deltaPct)} % EN HAUSSE`
+      : series.trend === 'down'
+        ? `-${Math.abs(series.deltaPct)} % EN BAISSE`
+        : 'STABLE (0 %)'
+  );
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  const bw = doc.getTextWidth(badgeLabel) + 6;
+  doc.setFillColor(...strokeRgb);
+  doc.roundedRect(x + w - bw - 4, y + 3.4, bw, 5.2, 1.2, 1.2, 'F');
+  doc.setTextColor(isDown ? 255 : 8, isDown ? 255 : 8, isDown ? 255 : 8);
+  doc.text(badgeLabel, x + w - bw / 2 - 4, y + 7.0, { align: 'center' });
+
+  // Zone de tracé
+  const plotX = x + 16;
+  const plotY = y + 13;
+  const plotW = w - 23;
+  const plotH = 22;
+
+  const vals = series.points.map((p) => p.value);
+  const minVal = Math.min(...vals);
+  const maxVal = Math.max(...vals);
+  const span = Math.max(1, maxVal - minVal);
+  const yMin = Math.max(0, minVal - span * 0.15);
+  const yMax = maxVal + span * 0.15;
+  const yRange = Math.max(1, yMax - yMin);
+
+  // Grille horizontale discrète (3 niveaux)
+  doc.setDrawColor(40, 40, 40);
+  doc.setLineWidth(0.2);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  doc.setTextColor(148, 163, 184);
+
+  [0, 0.5, 1].forEach((ratio) => {
+    const gy = plotY + plotH * (1 - ratio);
+    const gVal = yMin + yRange * ratio;
+    const gLabel =
+      gVal >= 100 ? String(Math.round(gVal)) : gVal.toFixed(1);
+    doc.line(plotX, gy, plotX + plotW, gy);
+    doc.text(gLabel, plotX - 2, gy + 1.5, { align: 'right' });
+  });
+
+  // Calcul des coordonnées des points
+  const pts = series.points.map((pt, i) => {
+    const px =
+      plotX + (i / Math.max(1, series.points.length - 1)) * plotW;
+    const py = plotY + plotH - ((pt.value - yMin) / yRange) * plotH;
+    return { px, py, ...pt };
+  });
+
+  // Segments de la courbe
+  doc.setDrawColor(...strokeRgb);
+  doc.setLineWidth(0.85);
+  for (let i = 1; i < pts.length; i++) {
+    doc.line(pts[i - 1].px, pts[i - 1].py, pts[i].px, pts[i].py);
+  }
+
+  // Points + étiquettes de dates et valeurs clés
+  pts.forEach((pt, idx) => {
+    doc.setFillColor(...strokeRgb);
+    doc.circle(pt.px, pt.py, 1.15, 'F');
+
+    const showLabel =
+      idx === 0 ||
+      idx === pts.length - 1 ||
+      (pts.length <= 6);
+    if (showLabel) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.2);
+      doc.setTextColor(161, 161, 170);
+      doc.text(sanitizePdfText(pt.label), pt.px, plotY + plotH + 4.5, {
+        align: 'center',
+      });
+    }
+
+    if (idx === 0 || idx === pts.length - 1) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text(
+        sanitizePdfText(`${pt.value} ${series.unit}`),
+        pt.px,
+        Math.max(plotY + 2, pt.py - 2.3),
+        { align: idx === 0 ? 'left' : 'right' }
+      );
+    }
+  });
+
+  return h;
+}
+
 function getVerdictPalette(verdict: VerdictHebdomadaire): {
   bar: [number, number, number];
   bg: [number, number, number];
@@ -225,7 +418,9 @@ export async function buildWeeklyReportPDFDoc(
   report: RapportHebdomadaire,
   profile: ProfilUtilisateur,
   logoOverride?: RenderedLogoAsset | null,
-  badgesSummary?: StreaksAndBadgesSummary
+  badgesSummary?: StreaksAndBadgesSummary,
+  workouts: SeanceEnregistree[] = [],
+  cardioSessions: CardioSessionRecord[] = []
 ): Promise<BuiltPdfResult> {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -243,9 +438,9 @@ export async function buildWeeklyReportPDFDoc(
       : await renderRepzyLogoToPngDataUrl(3);
 
   // ==========================================================================
-  // 1. EN-TÊTE ATHLETIC DARK (#141414, HAUTEUR 38mm)
+  // 1. EN-TÊTE SIGNATURE NOIR OLED (#080808, HAUTEUR 38mm)
   // ==========================================================================
-  doc.setFillColor(20, 20, 20); // #141414
+  doc.setFillColor(8, 8, 8); // #080808
   doc.rect(0, 0, PDF_PAGE_WIDTH_MM, 38, 'F');
 
   // Barre d'accentuation vert menthe (#4EE388, largeur 4mm) sur le bord gauche
@@ -415,12 +610,27 @@ export async function buildWeeklyReportPDFDoc(
   });
 
   // ==========================================================================
+  // 2B. COURBE GRAPHIQUE DE PROGRESSION VECTORIELLE (MÊMES DONNÉES QUE L'APP)
+  // ==========================================================================
+  const primarySeries = pickPrimaryProgressionSeries(workouts, cardioSessions);
+  const chartY = kpiY + kpiH + 5;
+  const chartH = drawProgressionChartBlock(
+    doc,
+    primarySeries,
+    margin,
+    chartY,
+    contentW
+  );
+
+  // ==========================================================================
   // 3. TABLEAU JOUR PAR JOUR (LUNDI -> DIMANCHE, LARGEUR TOTALE EXACTE 182mm)
   // ==========================================================================
+  const tableTitleY = chartY + chartH + 7;
+  drawDumbbellIcon(doc, margin, tableTitleY - 4.5);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(20, 20, 20);
-  doc.text('Journal hebdomadaire (Lundi à Dimanche)', margin, 79);
+  doc.text('Journal hebdomadaire (Lundi à Dimanche)', margin + 12.5, tableTitleY);
 
   const statutLabelMap = {
     terminee: 'Terminée',
@@ -459,7 +669,7 @@ export async function buildWeeklyReportPDFDoc(
   });
 
   autoTable(doc, {
-    startY: 82.5,
+    startY: tableTitleY + 3.5,
     margin: { left: margin, right: margin, bottom: 20 },
     tableWidth: contentW, // 182 mm exact
     head: [
@@ -609,8 +819,9 @@ export async function buildWeeklyReportPDFDoc(
   // ==========================================================================
   // 4B. BANDEAU SÉRIE DE RÉGULARITÉ (STREAK) & BADGES DÉBLOQUÉS (OPTIONNEL)
   // ==========================================================================
+  let nextSectionY = currentY + boxHeight + 7;
   if (badgesSummary) {
-    let badgeY = currentY + boxHeight + 7;
+    let badgeY = nextSectionY;
     const unlockedNames = badgesSummary.badges
       .filter((b) => b.debloque)
       .map((b) => b.titre);
@@ -651,10 +862,69 @@ export async function buildWeeklyReportPDFDoc(
     doc.setFontSize(8);
     doc.setTextColor(71, 85, 105);
     doc.text(wrappedBadges, margin + 6, badgeY + 12);
+    nextSectionY = badgeY + badgeBoxH + 6;
   }
 
   // ==========================================================================
-  // 5. PIED DE PAGE PROPRE SUR CHAQUE PAGE
+  // 4C. ENCADRÉ « VERDICT DU COACH & BILAN DE PROGRESSION » EN BAS DU PDF
+  // ==========================================================================
+  const athleteFirst =
+    profile.prenom?.trim() ||
+    profile.nom.trim().split(/\s+/)[0] ||
+    'Athlète';
+  const coachVerdict = buildHonestCoachVerdict({
+    athleteFirstName: athleteFirst,
+    series: primarySeries,
+    report,
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.6);
+  const coachLines = doc.splitTextToSize(
+    sanitizePdfText(coachVerdict.message),
+    166
+  ) as string[];
+  const coachBoxH = coachLines.length * 4.6 + 15;
+
+  let coachY = nextSectionY;
+  if (coachY + coachBoxH > 275) {
+    doc.addPage();
+    coachY = 18;
+  }
+
+  const coachAccent: [number, number, number] =
+    coachVerdict.tone === 'positive'
+      ? [78, 227, 136]
+      : coachVerdict.tone === 'negative'
+        ? [248, 113, 113]
+        : [148, 163, 184];
+
+  doc.setFillColor(13, 13, 13);
+  doc.setDrawColor(...coachAccent);
+  doc.setLineWidth(0.45);
+  doc.roundedRect(margin, coachY, contentW, coachBoxH, 2.5, 2.5, 'FD');
+
+  // Barre latérale colorée
+  doc.setFillColor(...coachAccent);
+  doc.roundedRect(margin, coachY, 3.5, coachBoxH, 1.5, 1.5, 'F');
+
+  // Titre + flèche vectorielle
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(...coachAccent);
+  doc.text(
+    sanitizePdfText(`Verdict du Coach & Bilan de Progression • ${coachVerdict.title}`),
+    margin + 7.5,
+    coachY + 7.5
+  );
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(226, 232, 240);
+  doc.text(coachLines, margin + 7.5, coachY + 13.5, { lineHeightFactor: 1.32 });
+
+  // ==========================================================================
+  // 5. PIED DE PAGE OFFICIEL [R]EPZY SUR CHAQUE PAGE
   // ==========================================================================
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
@@ -664,10 +934,12 @@ export async function buildWeeklyReportPDFDoc(
     doc.line(margin, 284, PDF_PAGE_WIDTH_MM - margin, 284);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
+    doc.setFontSize(7.2);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      'REPZY • Suivi Sportif & Morphologique Hors-Ligne',
+      sanitizePdfText(
+        "Bilan officiel généré depuis l'application [R]EPZY (repzy-rho.vercel.app) • Développé et conçu par El Hadji Mor Ndiaye"
+      ),
       margin,
       289
     );
@@ -693,13 +965,17 @@ export async function buildWeeklyReportPDFDoc(
 export async function downloadWeeklyReportPDF(
   report: RapportHebdomadaire,
   profile: ProfilUtilisateur,
-  badgesSummary?: StreaksAndBadgesSummary
+  badgesSummary?: StreaksAndBadgesSummary,
+  workouts: SeanceEnregistree[] = [],
+  cardioSessions: CardioSessionRecord[] = []
 ): Promise<void> {
   const { doc } = await buildWeeklyReportPDFDoc(
     report,
     profile,
     undefined,
-    badgesSummary
+    badgesSummary,
+    workouts,
+    cardioSessions
   );
   doc.save(`REPZY-Bilan-Semaine-${report.weekStartISO}.pdf`);
 }

@@ -35,6 +35,7 @@ import type {
 } from '../services/storageService';
 import { CARDIO_ACTIVITIES, formatCardioDuration } from '../lib/cardioEngine';
 import { BodyTrackingSection } from './BodyTrackingSection';
+import { ProgressionChartCard } from './ProgressionChartCard';
 import { ProgressionMarginCard } from './ProgressionMarginCard';
 import { UnifiedHistorySection } from './UnifiedHistorySection';
 
@@ -345,7 +346,9 @@ export const StatsTab: React.FC<StatsTabProps> = ({
                 void downloadWeeklyReportPDF(
                   weeklyReport,
                   profile,
-                  badgesSummary
+                  badgesSummary,
+                  workouts,
+                  cardioSessions
                 ).catch(() => {});
               }}
               className="repzy-btn-secondary w-full py-2.5 text-xs flex items-center justify-center gap-2 cursor-pointer"
@@ -355,7 +358,13 @@ export const StatsTab: React.FC<StatsTabProps> = ({
             </button>
           </section>
 
-          {/* 2. MA MARGE DE PROGRESSION (Jour 1 vs Aujourd'hui) */}
+          {/* 2. COURBE GRAPHIQUE DE PROGRESSION (SVG interactif) */}
+          <ProgressionChartCard
+            workouts={workouts}
+            cardioSessions={cardioSessions}
+          />
+
+          {/* 3. MA MARGE DE PROGRESSION (Jour 1 vs Aujourd'hui) */}
           <ProgressionMarginCard
             profile={profile}
             workouts={workouts}

@@ -46,6 +46,10 @@ import {
 } from './athleteAuth';
 import { detectStandalonePWA } from '../hooks/useIsStandalonePWA';
 import {
+  buildHonestCoachVerdict,
+  buildProgressionChartSeries,
+} from './progressionChart';
+import {
   createDefaultProfile,
   isProfileComplete,
   type CardioSessionRecord,
@@ -1353,6 +1357,122 @@ describe('REPZY — Authentification PIN 4 Chiffres & Détection Mode PWA Standa
 
     // 4. Environnement SSR / null -> false
     expect(detectStandalonePWA(null)).toBe(false);
+  });
+});
+
+describe('REPZY — Courbe de Progression & Verdict Honnête du Coach (App & PDF)', () => {
+  const makeWorkout = (
+    dateISO: string,
+    volumeTotalKg: number,
+    avg1RM: number
+  ): SeanceEnregistree => ({
+    dateISO,
+    horodatageISO: `${dateISO}T19:00:00.000Z`,
+    dureeMinutes: 50,
+    programmeId: 'fb',
+    programmeNom: 'Full Body',
+    volumeTotalKg,
+    exercices: [
+      {
+        exerciceId: 'bench',
+        nom: 'Développé couché',
+        groupeMusculaire: 'Pectoraux',
+        zoneCorps: 'haut',
+        seriesPrevues: 3,
+        series: [],
+        meilleur1RM: avg1RM,
+        surchargeSuggereeKg: 65,
+      },
+    ],
+  });
+
+  it('Scénario 32 : Calcul des points de courbe de progression (état vide, hausse et baisse)', () => {
+    // 1. État vierge / < 2 séances -> pas de données fictives
+    const emptySeries = buildProgressionChartSeries('volume', [], []);
+    expect(emptySeries.hasEnoughData).toBe(false);
+    expect(emptySeries.points).toHaveLength(0);
+    expect(emptySeries.deltaPct).toBe(0);
+
+    const singleSeries = buildProgressionChartSeries(
+      'volume',
+      [makeWorkout('2026-03-01', 2000, 70)],
+      []
+    );
+    expect(singleSeries.hasEnoughData).toBe(false);
+
+    // 2. Tendance haussière (+25 %)
+    const upSeries = buildProgressionChartSeries(
+      'volume',
+      [
+        makeWorkout('2026-03-01', 2000, 70),
+        makeWorkout('2026-03-08', 2250, 74),
+        makeWorkout('2026-03-15', 2500, 78),
+      ],
+      []
+    );
+    expect(upSeries.hasEnoughData).toBe(true);
+    expect(upSeries.trend).toBe('up');
+    expect(upSeries.deltaPct).toBe(25);
+    expect(upSeries.trendBadge).toContain('+25 %');
+
+    // 3. Tendance baissière (-20 %)
+    const downSeries = buildProgressionChartSeries(
+      'volume',
+      [
+        makeWorkout('2026-03-01', 2500, 80),
+        makeWorkout('2026-03-15', 2000, 72),
+      ],
+      []
+    );
+    expect(downSeries.hasEnoughData).toBe(true);
+    expect(downSeries.trend).toBe('down');
+    expect(downSeries.deltaPct).toBe(-20);
+    expect(downSeries.trendBadge).toContain('-20 %');
+  });
+
+  it('Scénario 33 : Sélection automatique du verdict coach (félicitations en hausse vs honnête en baisse vs référence)', () => {
+    const upSeries = buildProgressionChartSeries(
+      'volume',
+      [
+        makeWorkout('2026-03-01', 2000, 70),
+        makeWorkout('2026-03-15', 2400, 76),
+      ],
+      []
+    );
+    const upVerdict = buildHonestCoachVerdict({
+      athleteFirstName: 'El Hadji Mor',
+      series: upSeries,
+    });
+    expect(upVerdict.tone).toBe('positive');
+    expect(upVerdict.deltaPct).toBe(20);
+    expect(upVerdict.message).toContain('Félicitations El Hadji Mor');
+    expect(upVerdict.message).toContain('+20 %');
+
+    const downSeries = buildProgressionChartSeries(
+      'volume',
+      [
+        makeWorkout('2026-03-01', 2500, 80),
+        makeWorkout('2026-03-15', 2000, 72),
+      ],
+      []
+    );
+    const downVerdict = buildHonestCoachVerdict({
+      athleteFirstName: 'El Hadji Mor',
+      series: downSeries,
+    });
+    expect(downVerdict.tone).toBe('negative');
+    expect(downVerdict.deltaPct).toBe(-20);
+    expect(downVerdict.message).toContain('Bilan honnête, El Hadji Mor');
+    expect(downVerdict.message).toContain('-20 %');
+
+    const emptySeries = buildProgressionChartSeries('volume', [], []);
+    const neutralVerdict = buildHonestCoachVerdict({
+      athleteFirstName: 'El Hadji Mor',
+      series: emptySeries,
+    });
+    expect(neutralVerdict.tone).toBe('neutral');
+    expect(neutralVerdict.deltaPct).toBe(0);
+    expect(neutralVerdict.message).toContain('Point de référence');
   });
 });
 
