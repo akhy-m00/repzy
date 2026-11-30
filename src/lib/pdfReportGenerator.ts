@@ -90,17 +90,17 @@ function formatMorphoUpper(morpho: ProfilUtilisateur['morphologie']): string {
 }
 
 /**
- * SVG exact de `<RepzyLogo />` (symbole R-flèche #4EE388 + typographie géométrique blanche REPZY)
- * sur fond 100 % transparent, dimensions logiques 240 x 56 (ratio exact 30:7).
+ * SVG exact de `<BrandLogo />` fusionné `[R]EPZY` (symbole R-flèche #4EE388
+ * collé directement devant "EPZY" en blanc) sur fond 100 % transparent.
  */
 function buildRepzyLogoSvgMarkup(): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="56" viewBox="0 0 240 56" fill="none">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="210" height="56" viewBox="0 0 210 56" fill="none">
     <g transform="translate(0, 4) scale(0.268)">
       <path d="M18 0H142C179 0 202 22 202 52C202 79 181 98 152 98H146V37H54L18 0Z" fill="#4EE388"/>
       <path d="M70 57H124L0 179V127L70 57Z" fill="#4EE388"/>
       <path d="M122 85L214 179H161L122 139L83 179H30L122 85Z" fill="#4EE388"/>
     </g>
-    <text x="68" y="40" fill="#FFFFFF" font-family="Arial Black, Helvetica, Arial, sans-serif" font-weight="900" font-size="34" letter-spacing="4">REPZY</text>
+    <text x="61" y="45" fill="#FFFFFF" font-family="'Barlow Condensed', 'Arial Narrow', Helvetica, Arial, sans-serif" font-weight="900" font-size="44" letter-spacing="2">EPZY</text>
   </svg>`;
 }
 

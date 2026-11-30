@@ -35,10 +35,13 @@ import {
   evaluateGpsDelta,
   formatPaceMinPerKm,
   haversineDistanceKm,
+  PrecisionGpsTracker,
 } from './cardioEngine';
+import { computeProgressionMargin } from './progressionMarginEngine';
 import {
   createDefaultProfile,
   isProfileComplete,
+  type CardioSessionRecord,
   type SeanceEnregistree,
   type SeancePlanifiee,
 } from '../services/storageService';
@@ -975,6 +978,300 @@ describe('REPZY — Moteur Cardio GPS (Haversine, Filtrage, Allure & MET)', () =
     expect(emptyBadges.bestStreakWeeks).toBe(0);
     expect(emptyBadges.unlockedCount).toBe(0);
     expect(emptyBadges.badges.every((b) => !b.debloque)).toBe(true);
+  });
+});
+
+describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () => {
+  it('Scénario 25 : Marge de Progression (état initial à 0 % vs progression réelle force/cardio/poids)', () => {
+    const emptyProfile = createDefaultProfile('El Hadji Mor Ndiaye');
+    const initialMargin = computeProgressionMargin({
+      profile: emptyProfile,
+      workouts: [],
+      cardioSessions: [],
+      plannedSessions: [],
+      weighIns: [],
+    });
+
+    expect(initialMargin.hasActivity).toBe(false);
+    expect(initialMargin.overallProgressPct).toBe(0);
+    expect(initialMargin.statusLabel).toBe('0 % — Prêt pour ta séance n°1');
+    expect(initialMargin.strength.sessionsCount).toBe(0);
+    expect(initialMargin.endurance.totalKm).toBe(0);
+    expect(initialMargin.bodyGoal.progressPct).toBe(0);
+    expect(initialMargin.regularity.regularityPct).toBe(0);
+
+    // Scénario avec progression réelle sur les 4 axes
+    const activeProfile: ProfilUtilisateur = {
+      nom: 'El Hadji Mor Ndiaye',
+      prenom: 'El Hadji Mor',
+      nomFamille: 'Ndiaye',
+      sexe: 'homme',
+      age: 24,
+      tailleCm: 180,
+      poidsInitialKg: 62,
+      poidsActuelKg: 66.5, // +4.5 kg sur 10 kg visés = 45 %
+      poidsCibleKg: 72,
+      niveauActivite: 'modere',
+      morphologie: 'ectomorphe',
+      objectif: 'prise_de_masse',
+      dateDebutISO: '2026-01-01',
+    };
+
+    const w1: SeanceEnregistree = {
+      dateISO: '2026-01-05',
+      horodatageISO: '2026-01-05T19:00:00.000Z',
+      dureeMinutes: 55,
+      programmeId: 'fb-a',
+      programmeNom: 'Full Body A',
+      volumeTotalKg: 2000,
+      exercices: [
+        {
+          exerciceId: 'bench',
+          nom: 'Développé couché',
+          groupeMusculaire: 'Pectoraux',
+          zoneCorps: 'haut',
+          seriesPrevues: 3,
+          series: [],
+          meilleur1RM: 70,
+          surchargeSuggereeKg: 62.5,
+        },
+      ],
+    };
+
+    const w2: SeanceEnregistree = {
+      ...w1,
+      dateISO: '2026-02-05',
+      horodatageISO: '2026-02-05T19:00:00.000Z',
+      volumeTotalKg: 2600,
+      exercices: [
+        {
+          ...w1.exercices[0],
+          meilleur1RM: 84, // +20 % (+14 kg)
+        },
+      ],
+    };
+
+    const c1: CardioSessionRecord = {
+      dateISO: '2026-01-10',
+      startedAt: '2026-01-10T08:00:00.000Z',
+      endedAt: '2026-01-10T08:30:00.000Z',
+      activity: 'course_exterieur',
+      distanceKm: 5.0,
+      durationSeconds: 1800, // 360 s/km (6'00"/km)
+      avgSpeedKmh: 10.0,
+      avgPaceFormatted: `6'00"/km`,
+      caloriesKcal: 340,
+      splits: [],
+      routePoints: [],
+      isManualMode: false,
+    };
+
+    const c2: CardioSessionRecord = {
+      ...c1,
+      dateISO: '2026-02-10',
+      startedAt: '2026-02-10T08:00:00.000Z',
+      endedAt: '2026-02-10T08:27:30.000Z',
+      durationSeconds: 1650, // 330 s/km (5'30"/km -> 30s/km plus rapide)
+      avgSpeedKmh: 10.9,
+      avgPaceFormatted: `5'30"/km`,
+    };
+
+    const planned: SeancePlanifiee[] = [
+      { dateISO: '2026-01-05', plannedTime: '18:30', programmeId: 'fb-a', programmeNom: 'FB', status: 'terminee' },
+      { dateISO: '2026-01-10', plannedTime: '08:00', programmeId: 'cardio', programmeNom: 'Course', status: 'terminee' },
+      { dateISO: '2026-02-05', plannedTime: '18:30', programmeId: 'fb-a', programmeNom: 'FB', status: 'terminee' },
+      { dateISO: '2026-02-10', plannedTime: '08:00', programmeId: 'cardio', programmeNom: 'Course', status: 'terminee' },
+      { dateISO: '2026-02-12', plannedTime: '18:30', programmeId: 'fb-a', programmeNom: 'FB', status: 'planifiee' },
+    ];
+
+    const progressed = computeProgressionMargin({
+      profile: activeProfile,
+      workouts: [w2, w1], // ordre inversé volontaire pour tester le tri
+      cardioSessions: [c2, c1],
+      plannedSessions: planned,
+      weighIns: [
+        { dateISO: '2026-01-01', poidsKg: 62 },
+        { dateISO: '2026-02-10', poidsKg: 66.5 },
+      ],
+    });
+
+    expect(progressed.hasActivity).toBe(true);
+    expect(progressed.strength.delta1RMKg).toBe(14);
+    expect(progressed.strength.delta1RMPct).toBe(20);
+    expect(progressed.strength.deltaVolumeKg).toBe(600);
+    expect(progressed.endurance.totalKm).toBe(10);
+    expect(progressed.endurance.paceGainSecPerKm).toBe(30);
+    expect(progressed.bodyGoal.progressPct).toBe(45);
+    expect(progressed.bodyGoal.remainingKg).toBe(5.5);
+    expect(progressed.regularity.regularityPct).toBe(80); // 4 / 5
+  });
+
+  // Helper géodésique : 1 degré de latitude ≈ 111 195 m
+  const METERS_PER_DEG_LAT = 111195;
+  const BASE_LAT = 48.8584;
+  const BASE_LON = 2.2945;
+  const METERS_PER_DEG_LON = METERS_PER_DEG_LAT * Math.cos((BASE_LAT * Math.PI) / 180);
+
+  it('Scénario 26 : GPS Immobile avec bruit aléatoire ±6 m -> strictement 0.00 km', () => {
+    const tracker = new PrecisionGpsTracker('course_exterieur', true);
+    let t = 1_000_000;
+
+    // 40 secondes immobile avec oscillations ±6 m autour du point fixe
+    const offsetsMeters = [0, 5, -4, 6, -5, 3, -6, 4, -3, 5, -5, 2, -4, 6, -2];
+    for (let i = 0; i < 40; i++) {
+      const dx = offsetsMeters[i % offsetsMeters.length];
+      const dy = offsetsMeters[(i + 5) % offsetsMeters.length];
+      tracker.processPoint({
+        lat: BASE_LAT + dy / METERS_PER_DEG_LAT,
+        lon: BASE_LON + dx / METERS_PER_DEG_LON,
+        accuracy: 10,
+        timestampMs: t,
+        speedMps: 0.1,
+      });
+      t += 1000;
+    }
+
+    expect(Math.round(tracker.getTotalDistanceKm() * 100) / 100).toBe(0);
+  });
+
+  it('Scénario 27 : GPS Saut à froid (Cold-Start) de 45 m + course réelle de 1000 m -> 0.98 à 1.02 km', () => {
+    const tracker = new PrecisionGpsTracker('course_exterieur', true);
+    let t = 2_000_000;
+
+    // 2 premiers points à froid aberrants (saut de 45 m) -> doivent être ignorés
+    tracker.processPoint({
+      lat: BASE_LAT - 45 / METERS_PER_DEG_LAT,
+      lon: BASE_LON,
+      accuracy: 42,
+      timestampMs: t,
+      speedMps: 0,
+    });
+    t += 1000;
+    tracker.processPoint({
+      lat: BASE_LAT - 20 / METERS_PER_DEG_LAT,
+      lon: BASE_LON,
+      accuracy: 25,
+      timestampMs: t,
+      speedMps: 1.0,
+    });
+    t += 1000;
+
+    // Verrouillage à x = 0 m puis course rectiligne exacte de 1000 m à 3.125 m/s (320 s)
+    const speedMps = 3.125; // 11.25 km/h
+    const totalSeconds = 320; // 320 * 3.125 = 1000 m exact
+    for (let s = 0; s <= totalSeconds; s++) {
+      const distM = s * speedMps;
+      tracker.processPoint({
+        lat: BASE_LAT + distM / METERS_PER_DEG_LAT,
+        lon: BASE_LON,
+        accuracy: 8,
+        timestampMs: t + s * 1000,
+        speedMps,
+      });
+    }
+
+    const totalKm = tracker.getTotalDistanceKm();
+    expect(totalKm).toBeGreaterThanOrEqual(0.98);
+    expect(totalKm).toBeLessThanOrEqual(1.02);
+  });
+
+  it('Scénario 28 : GPS Trajectoire zig-zag avec bruit latéral ±4 m -> erreur < 2 % grâce à Kalman 2D', () => {
+    const tracker = new PrecisionGpsTracker('course_exterieur', true);
+    let t = 3_000_000;
+
+    // 2 points de cold-start
+    tracker.processPoint({ lat: BASE_LAT, lon: BASE_LON, accuracy: 12, timestampMs: t, speedMps: 3.0 });
+    t += 1000;
+    tracker.processPoint({ lat: BASE_LAT, lon: BASE_LON, accuracy: 10, timestampMs: t, speedMps: 3.0 });
+    t += 1000;
+
+    // 1000 m réels vers le nord à 3.333 m/s (300 s) avec bruit latéral alterné ±4 m
+    const speedMps = 1000 / 300;
+    for (let s = 0; s <= 300; s++) {
+      const northM = s * speedMps;
+      const lateralNoiseM = (s % 2 === 0 ? 1 : -1) * 4;
+      tracker.processPoint({
+        lat: BASE_LAT + northM / METERS_PER_DEG_LAT,
+        lon: BASE_LON + lateralNoiseM / METERS_PER_DEG_LON,
+        accuracy: 10,
+        timestampMs: t + s * 1000,
+        speedMps,
+      });
+    }
+
+    const totalKm = tracker.getTotalDistanceKm();
+    const errorPct = Math.abs(totalKm - 1.0) * 100;
+    expect(errorPct).toBeLessThan(2);
+  });
+
+  it('Scénario 29 : GPS Auto-Pause de 30 s (chrono actif figé + 0 km pendant arrêt, reprise auto)', () => {
+    const tracker = new PrecisionGpsTracker('course_exterieur', true);
+    let t = 4_000_000;
+    const speedMps = 3.0; // 3 m/s
+
+    // 2 points cold-start
+    tracker.processPoint({ lat: BASE_LAT, lon: BASE_LON, accuracy: 10, timestampMs: t, speedMps });
+    t += 1000;
+    tracker.processPoint({ lat: BASE_LAT, lon: BASE_LON, accuracy: 10, timestampMs: t, speedMps });
+    t += 1000;
+
+    // Phase 1 : course 30 s (90 m)
+    let currentM = 0;
+    for (let s = 0; s <= 30; s++) {
+      currentM = s * speedMps;
+      tracker.processPoint({
+        lat: BASE_LAT + currentM / METERS_PER_DEG_LAT,
+        lon: BASE_LON,
+        accuracy: 8,
+        timestampMs: t,
+        speedMps,
+      });
+      t += 1000;
+    }
+
+    const distBeforePause = tracker.getTotalDistanceKm();
+    const activeSecBeforePause = tracker.getActiveDurationSeconds();
+    expect(distBeforePause).toBeGreaterThan(0.07);
+    expect(activeSecBeforePause).toBeGreaterThanOrEqual(28);
+
+    // Phase 2 : arrêt complet au feu rouge pendant 30 s (vitesse 0 m/s)
+    let sawAutoPause = false;
+    for (let s = 0; s < 30; s++) {
+      const res = tracker.processPoint({
+        lat: BASE_LAT + currentM / METERS_PER_DEG_LAT,
+        lon: BASE_LON,
+        accuracy: 8,
+        timestampMs: t,
+        speedMps: 0,
+      });
+      if (res.isAutoPaused) sawAutoPause = true;
+      t += 1000;
+    }
+
+    expect(sawAutoPause).toBe(true);
+    expect(tracker.getIsAutoPaused()).toBe(true);
+    // Distance figée pendant l'arrêt
+    expect(tracker.getTotalDistanceKm()).toBeCloseTo(distBeforePause, 4);
+    // Le temps actif n'a augmenté que pendant les ~4 s avant déclenchement d'Auto-Pause (pas les 30 s)
+    expect(tracker.getActiveDurationSeconds()).toBeLessThanOrEqual(
+      activeSecBeforePause + 5
+    );
+
+    // Phase 3 : reprise de la course 20 s (60 m) -> doit sortir d'Auto-Pause automatiquement
+    for (let s = 1; s <= 20; s++) {
+      currentM += speedMps;
+      tracker.processPoint({
+        lat: BASE_LAT + currentM / METERS_PER_DEG_LAT,
+        lon: BASE_LON,
+        accuracy: 8,
+        timestampMs: t,
+        speedMps,
+      });
+      t += 1000;
+    }
+
+    expect(tracker.getIsAutoPaused()).toBe(false);
+    expect(tracker.getTotalDistanceKm()).toBeGreaterThan(distBeforePause + 0.045);
   });
 });
 

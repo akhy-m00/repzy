@@ -7,6 +7,7 @@ import {
   Download,
   Dumbbell,
   Flame,
+  LogOut,
   RotateCcw,
   Trash2,
   Upload,
@@ -14,22 +15,34 @@ import {
 import {
   calculateNutritionPlan,
   getTrainingRecommendations,
+  type EntreePesee,
   type Morphologie,
   type NiveauActivite,
   type ObjectifSportif,
   type ProfilUtilisateur,
   type Sexe,
 } from '../lib/fitnessEngine';
-import { isProfileComplete } from '../services/storageService';
+import {
+  isProfileComplete,
+  type CardioSessionRecord,
+  type SeanceEnregistree,
+  type SeancePlanifiee,
+} from '../services/storageService';
 import { TermHint } from './TermHint';
 import { MorphologyIllustration } from './BrandIllustrations';
+import { ProgressionMarginCard } from './ProgressionMarginCard';
 
 interface ProfileTabProps {
   profile: ProfilUtilisateur;
+  workouts: SeanceEnregistree[];
+  cardioSessions: CardioSessionRecord[];
+  plannedSessions: SeancePlanifiee[];
+  weighIns: EntreePesee[];
   onSaveProfile: (next: ProfilUtilisateur) => Promise<void>;
   onExportJSON: () => Promise<void>;
   onImportJSON: (file: File) => Promise<void>;
   onResetAllData: () => Promise<void>;
+  onLogoutAthlete: () => void;
 }
 
 const MORPHOLOGIES: Array<{
@@ -74,10 +87,15 @@ const OBJECTIFS: Array<{ value: ObjectifSportif; label: string }> = [
 
 export const ProfileTab: React.FC<ProfileTabProps> = ({
   profile,
+  workouts,
+  cardioSessions,
+  plannedSessions,
+  weighIns,
   onSaveProfile,
   onExportJSON,
   onImportJSON,
   onResetAllData,
+  onLogoutAthlete,
 }) => {
   const [draft, setDraft] = useState<ProfilUtilisateur>(profile);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -149,6 +167,35 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Bandeau Bienvenue Athlète + Changer d'athlète / Déconnexion */}
+      <section className="repzy-card p-4 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="min-w-0">
+          <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--accent)]">
+            Espace Athlète Local
+          </p>
+          <h1 className="text-xl font-black uppercase tracking-wide truncate">
+            Bienvenue, {profile.nom?.trim() || 'Athlète'}
+          </h1>
+        </div>
+        <button
+          type="button"
+          onClick={onLogoutAthlete}
+          className="repzy-btn-secondary px-3 min-h-10 text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5 text-[var(--accent)]" />
+          Changer d’athlète
+        </button>
+      </section>
+
+      {/* Carte Marge de Progression sur le Tableau de Bord */}
+      <ProgressionMarginCard
+        profile={profile}
+        workouts={workouts}
+        cardioSessions={cardioSessions}
+        plannedSessions={plannedSessions}
+        weighIns={weighIns}
+      />
+
       {/* Carte Résumé Physiologique en Temps Réel */}
       <section className="repzy-card p-5 space-y-4">
         <div className="flex items-start justify-between gap-2.5">

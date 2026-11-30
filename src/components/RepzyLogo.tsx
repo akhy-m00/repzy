@@ -1,22 +1,22 @@
 import React from 'react';
 
-interface RepzyLogoProps {
+export interface RepzyLogoProps {
   size?: 'sm' | 'md' | 'lg';
   showWordmark?: boolean;
   className?: string;
 }
 
 const SIZE_MAP = {
-  sm: { iconH: 24, textClass: 'text-base tracking-[0.12em]' },
-  md: { iconH: 28, textClass: 'text-lg tracking-[0.14em]' },
-  lg: { iconH: 36, textClass: 'text-2xl tracking-[0.14em]' },
+  sm: { iconH: 22, textClass: 'text-[1.45rem] tracking-[0.04em]' },
+  md: { iconH: 27, textClass: 'text-[1.8rem] tracking-[0.04em]' },
+  lg: { iconH: 36, textClass: 'text-[2.45rem] tracking-[0.05em]' },
 };
 
 /**
- * Logo vectoriel dynamique REPZY.
- * - Le symbole géométrique (R + flèche ascendante) reste toujours vert menthe
- *   (#4EE388 en mode sombre, #22C55E en mode clair) et ne devient jamais noir.
- * - Le texte "REPZY" utilise `currentColor` (#FFFFFF en sombre, #141414 en clair).
+ * Logo vectoriel fusionné [R]EPZY.
+ * - Le symbole géométrique (R + flèche ascendante) vert menthe (#4EE388)
+ *   sert directement de première lettre et se colle harmonieusement à "EPZY".
+ * - Aucune redondance du « R » : rendu propre [R]EPZY en Barlow Condensed.
  */
 export const RepzyLogo: React.FC<RepzyLogoProps> = ({
   size = 'md',
@@ -28,7 +28,8 @@ export const RepzyLogo: React.FC<RepzyLogoProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center gap-2.5 select-none text-[var(--text-primary)] ${className}`}
+      aria-label="REPZY"
+      className={`inline-flex items-center gap-0.5 select-none text-[var(--text-primary)] ${className}`}
     >
       <svg
         width={iconW}
@@ -51,13 +52,14 @@ export const RepzyLogo: React.FC<RepzyLogoProps> = ({
 
       {showWordmark && (
         <span
-          className={`font-black leading-none uppercase ${textClass}`}
+          className={`font-display font-black leading-[0.86] uppercase translate-y-[0.5px] ${textClass}`}
           style={{ color: 'currentColor' }}
         >
-          REPZY
+          EPZY
         </span>
       )}
     </span>
   );
 };
 
+export const BrandLogo = RepzyLogo;

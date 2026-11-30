@@ -24,9 +24,10 @@ import {
   calculateCardioCalories,
   calculateSpeedKmh,
   CARDIO_ACTIVITIES,
-  evaluateGpsDelta,
   formatCardioDuration,
   formatPaceMinPerKm,
+  getGpsSignalQuality,
+  PrecisionGpsTracker,
   type CardioActivityType,
   type GpsPoint,
   type KmSplit,
@@ -159,12 +160,18 @@ export const CardioTab: React.FC<CardioTabProps> = ({
   const [goalDurationMin, setGoalDurationMin] = useState<number>(30);
   const [kmAlertEnabled, setKmAlertEnabled] = useState<boolean>(true);
   const [voiceCoachEnabled, setVoiceCoachEnabled] = useState<boolean>(true);
+  const [autoPauseEnabled, setAutoPauseEnabled] = useState<boolean>(true);
 
-  // État GPS
+  // État GPS (calibrage Apple Forme / Strava)
   const [gpsStatus, setGpsStatus] = useState<
     'idle' | 'ready' | 'denied' | 'unsupported'
   >('idle');
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const [gpsLocked, setGpsLocked] = useState<boolean>(false);
+  const [isAutoPaused, setIsAutoPaused] = useState<boolean>(false);
+  const [rollingPaceFormatted, setRollingPaceFormatted] =
+    useState<string>(`--'--"/km`);
+  const [rollingSpeedKmh, setRollingSpeedKmh] = useState<number>(0);
   const [manualFallback, setManualFallback] = useState<boolean>(false);
 
   // État sortie en cours
@@ -186,10 +193,10 @@ export const CardioTab: React.FC<CardioTabProps> = ({
   const [pipActive, setPipActive] = useState<boolean>(false);
   const [pipNotice, setPipNotice] = useState<string | null>(null);
 
-  // Refs internes pour suivi précis hors-veille
+  // Refs internes pour suivi précis hors-veille + moteur géodésique 5 étapes
   const activeSegmentStartMsRef = useRef<number | null>(null);
   const accumulatedSecondsRef = useRef<number>(0);
-  const lastGpsPointRef = useRef<GpsPoint | null>(null);
+  const gpsTrackerRef = useRef<PrecisionGpsTracker | null>(null);
   const watchIdRef = useRef<number | null>(null);
   const lastAnnouncedKmRef = useRef<number>(0);
   const lastSplitTimeRef = useRef<number>(0);
@@ -204,6 +211,19 @@ export const CardioTab: React.FC<CardioTabProps> = ({
 
   const activityMeta = CARDIO_ACTIVITIES[activity];
   const isManual = !activityMeta.usesGps || manualFallback;
+  const effectivePaused = isPaused || isAutoPaused;
+  const gpsSignalMeta = useMemo(
+    () => getGpsSignalQuality(gpsAccuracy, gpsLocked),
+    [gpsAccuracy, gpsLocked]
+  );
+
+  // Synchronise le réglage Auto-Pause avec le tracker GPS actif
+  useEffect(() => {
+    gpsTrackerRef.current?.setAutoPauseEnabled(autoPauseEnabled);
+    if (!autoPauseEnabled && isAutoPaused) {
+      setIsAutoPaused(false);
+    }
+  }, [autoPauseEnabled, isAutoPaused]);
 
   const avgSpeedKmh = useMemo(
     () => calculateSpeedKmh(elapsedSeconds, distanceKm),
@@ -305,9 +325,17 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     activity,
   ]);
 
-  // Chronomètre global exact (hors veille)
+  // Chronomètre global exact (hors veille, figé automatiquement en Auto-Pause)
   useEffect(() => {
-    if (!isRunning || isPaused) return;
+    if (!isRunning || effectivePaused) {
+      if (isRunning && effectivePaused && activeSegmentStartMsRef.current !== null) {
+        accumulatedSecondsRef.current += Math.floor(
+          (Date.now() - activeSegmentStartMsRef.current) / 1000
+        );
+        activeSegmentStartMsRef.current = null;
+      }
+      return;
+    }
     if (activeSegmentStartMsRef.current === null) {
       activeSegmentStartMsRef.current = Date.now();
     }
@@ -330,48 +358,60 @@ export const CardioTab: React.FC<CardioTabProps> = ({
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [isRunning, isPaused]);
+  }, [isRunning, effectivePaused]);
 
-  // Suivi GPS en direct (watchPosition + filtrage anti-parasites)
+  // Suivi GPS Haute Précision en direct (Apple Forme / Strava : Kalman 2D, Anti-Cold-Start, Doppler, Auto-Pause)
   useEffect(() => {
     if (!isRunning || isPaused || isManual) return;
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
       return;
     }
 
+    if (!gpsTrackerRef.current) {
+      gpsTrackerRef.current = new PrecisionGpsTracker(
+        activity,
+        autoPauseEnabled
+      );
+    }
+
     try {
       const id = navigator.geolocation.watchPosition(
         (pos) => {
+          const tracker = gpsTrackerRef.current;
+          if (!tracker) return;
+
           const point: GpsPoint = {
             lat: pos.coords.latitude,
             lon: pos.coords.longitude,
             accuracy: pos.coords.accuracy,
             timestampMs: pos.timestamp || Date.now(),
+            speedMps: pos.coords.speed,
           };
           setGpsAccuracy(Math.round(pos.coords.accuracy));
           setGpsStatus('ready');
 
-          const decision = evaluateGpsDelta(
-            lastGpsPointRef.current,
-            point,
-            activity
-          );
+          const step = tracker.processPoint(point);
+          setGpsLocked(step.isLocked);
+          setIsAutoPaused(step.isAutoPaused);
+          setRollingPaceFormatted(step.rollingPaceFormatted);
+          setRollingSpeedKmh(step.rollingSpeedKmh);
 
-          if (decision.accepted) {
-            lastGpsPointRef.current = point;
-            if (decision.deltaKm > 0) {
-              setDistanceKm((prev) => prev + decision.deltaKm);
+          if (step.accepted) {
+            if (step.deltaKm > 0) {
+              setDistanceKm(step.totalDistanceKm);
             }
-            setRoutePoints((prev) => [
-              ...prev.slice(-400),
-              { lat: point.lat, lon: point.lon },
-            ]);
+            if (step.filteredPoint) {
+              setRoutePoints((prev) => [
+                ...prev.slice(-400),
+                step.filteredPoint!,
+              ]);
+            }
           }
         },
         () => {
           setGpsStatus('denied');
         },
-        { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+        { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
       );
       watchIdRef.current = id;
     } catch {
@@ -388,7 +428,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({
         watchIdRef.current = null;
       }
     };
-  }, [isRunning, isPaused, isManual, activity]);
+  }, [isRunning, isPaused, isManual, activity, autoPauseEnabled]);
 
   // Screen Wake Lock pendant sortie active ou Mode OLED
   useEffect(() => {
@@ -494,13 +534,15 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     ctx.fillStyle = '#4EE388';
     ctx.fillRect(0, 0, canvas.width, 6);
 
-    // Logo texte REPZY
-    ctx.font = '900 18px Helvetica, Arial, sans-serif';
+    // Logo fusionné [R]EPZY (R vert menthe + EPZY blanc)
+    ctx.font = '900 22px "Barlow Condensed", Helvetica, Arial, sans-serif';
     ctx.fillStyle = '#4EE388';
-    ctx.fillText('REPZY', 18, 34);
-    ctx.font = '600 13px Helvetica, Arial, sans-serif';
+    ctx.fillText('R', 18, 34);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('EPZY', 30, 34);
+    ctx.font = '600 13px "Plus Jakarta Sans", Helvetica, Arial, sans-serif';
     ctx.fillStyle = '#A1A1AA';
-    ctx.fillText(activityMeta.shortLabel.toUpperCase(), 92, 34);
+    ctx.fillText(activityMeta.shortLabel.toUpperCase(), 86, 34);
 
     // Distance géante
     ctx.font = '900 56px Helvetica, Arial, sans-serif';
@@ -546,7 +588,9 @@ export const CardioTab: React.FC<CardioTabProps> = ({
       } else {
         // Reprise
         activeSegmentStartMsRef.current = Date.now();
-        lastGpsPointRef.current = null;
+        gpsTrackerRef.current?.resetSegmentOnResume();
+        setGpsLocked(false);
+        setIsAutoPaused(false);
         return false;
       }
     });
@@ -576,7 +620,11 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     setConfirmFinish(false);
     accumulatedSecondsRef.current = 0;
     activeSegmentStartMsRef.current = now;
-    lastGpsPointRef.current = null;
+    gpsTrackerRef.current = new PrecisionGpsTracker(activity, autoPauseEnabled);
+    setGpsLocked(false);
+    setIsAutoPaused(false);
+    setRollingPaceFormatted(`--'--"/km`);
+    setRollingSpeedKmh(0);
     lastAnnouncedKmRef.current = 0;
     lastSplitTimeRef.current = 0;
     setIsPaused(false);
@@ -953,6 +1001,26 @@ export const CardioTab: React.FC<CardioTabProps> = ({
                   label="Activer le coach vocal"
                 />
               </div>
+
+              {/* Ligne 5 : Auto-Pause à l'arrêt (Méthode Apple Forme / Strava) */}
+              {activityMeta.usesGps && (
+                <div className="p-3.5 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold">
+                      Auto-Pause à l’arrêt
+                    </p>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Fige chrono et km après 4 s d’immobilité, reprend dès que
+                      tu repars
+                    </p>
+                  </div>
+                  <IosToggle
+                    checked={autoPauseEnabled}
+                    onChange={setAutoPauseEnabled}
+                    label="Activer l'auto-pause à l'arrêt"
+                  />
+                </div>
+              )}
             </div>
           </section>
 
@@ -986,26 +1054,52 @@ export const CardioTab: React.FC<CardioTabProps> = ({
         <>
           {/* Compteur principal géant */}
           <section className="repzy-card p-5 space-y-4 border-[#4EE388]/40">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[#4EE388] text-[11px] font-black tracking-wide">
-                <span className="w-2 h-2 rounded-full bg-[#4EE388] animate-pulse" />
-                {isPaused ? 'EN PAUSE' : activityMeta.label.toUpperCase()}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-black tracking-wide ${
+                  isAutoPaused
+                    ? 'bg-[var(--warning)]/15 text-[var(--warning)]'
+                    : 'bg-[var(--accent-soft)] text-[#4EE388]'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isAutoPaused
+                      ? 'bg-[var(--warning)]'
+                      : 'bg-[#4EE388] animate-pulse'
+                  }`}
+                />
+                {isPaused
+                  ? 'EN PAUSE'
+                  : isAutoPaused
+                    ? 'AUTO-PAUSE · À L’ARRÊT'
+                    : activityMeta.label.toUpperCase()}
               </span>
-              <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-full tabular-nums ${
+                  isManual
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                    : gpsSignalMeta.quality === 'optimal'
+                      ? 'bg-[#4EE388]/15 text-[#4EE388]'
+                      : gpsSignalMeta.quality === 'medium'
+                        ? 'bg-[var(--warning)]/15 text-[var(--warning)]'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                }`}
+              >
                 {isManual
                   ? 'Mode Manuel'
                   : gpsAccuracy !== null
-                    ? `GPS ±${gpsAccuracy}m`
-                    : 'GPS actif'}
+                    ? `${gpsSignalMeta.label} (±${gpsAccuracy}m)`
+                    : gpsSignalMeta.label}
               </span>
             </div>
 
             <div className="text-center py-2">
               <div className="flex items-baseline justify-center gap-2">
-                <span className="text-6xl font-black tracking-tighter tabular-nums">
+                <span className="font-display text-7xl font-black tracking-tight tabular-nums leading-none">
                   {distanceKm.toFixed(2)}
                 </span>
-                <span className="text-lg font-extrabold text-[#4EE388]">
+                <span className="font-display text-2xl font-black text-[#4EE388]">
                   KM
                 </span>
               </div>
@@ -1042,14 +1136,18 @@ export const CardioTab: React.FC<CardioTabProps> = ({
                   {formatCardioDuration(elapsedSeconds, true)}
                 </strong>
               </div>
-              <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-                <span className="text-[10px] uppercase text-[var(--text-secondary)] block">
-                  {activityMeta.primaryMetric === 'speed' ? 'Vitesse' : 'Allure'}
-                </span>
-                <strong className="text-sm sm:text-base font-black mt-0.5 block text-[#4EE388]">
+              <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] min-w-0">
+                <span className="text-[10px] uppercase text-[var(--text-secondary)] block truncate">
                   {activityMeta.primaryMetric === 'speed'
-                    ? `${avgSpeedKmh.toFixed(1)} km/h`
-                    : avgPaceFormatted}
+                    ? 'Vitesse (20s)'
+                    : 'Allure (20s)'}
+                </span>
+                <strong className="font-display text-base sm:text-lg font-black mt-0.5 block text-[#4EE388] truncate">
+                  {activityMeta.primaryMetric === 'speed'
+                    ? `${(rollingSpeedKmh > 0 ? rollingSpeedKmh : avgSpeedKmh).toFixed(1)} km/h`
+                    : rollingPaceFormatted !== `--'--"/km`
+                      ? rollingPaceFormatted
+                      : avgPaceFormatted}
                 </strong>
               </div>
               <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">

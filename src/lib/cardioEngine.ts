@@ -19,6 +19,7 @@ export interface GpsPoint {
   lon: number;
   accuracy: number; // en mètres
   timestampMs: number;
+  speedMps?: number | null; // Vitesse Doppler fournie par coords.speed (iOS/Android)
 }
 
 export interface KmSplit {
@@ -310,5 +311,583 @@ export function buildFrenchVoiceAnnouncement(
   }
 
   return `${header} Temps total : ${timePart}.`;
+}
+
+// ============================================================================
+// MOTEUR GPS HAUTE PRÉCISION (MÉTHODE APPLE FORME & STRAVA — 5 ÉTAPES)
+// ============================================================================
+
+export type GpsSignalQuality = 'optimal' | 'medium' | 'acquiring';
+
+export interface GpsSignalMeta {
+  quality: GpsSignalQuality;
+  label: string;
+}
+
+export function getGpsSignalQuality(
+  accuracyMeters: number | null,
+  isLocked: boolean
+): GpsSignalMeta {
+  if (!isLocked || accuracyMeters === null || accuracyMeters > 22) {
+    return { quality: 'acquiring', label: 'Acquisition satellite...' };
+  }
+  if (accuracyMeters <= 12) {
+    return { quality: 'optimal', label: 'GPS Optimal' };
+  }
+  return { quality: 'medium', label: 'GPS Moyen' };
+}
+
+/**
+ * Filtre de Kalman 2D pour coordonnées géographiques (latitude, longitude).
+ * Lisse les micro-oscillations et l'effet "zig-zag" selon la variance (accuracy²) et dt.
+ */
+export class GpsKalmanFilter {
+  private lat = 0;
+  private lon = 0;
+  private variance = -1; // m²
+  private timestampMs = 0;
+  private readonly qMetersPerSec: number;
+
+  constructor(qMetersPerSec = 3.0) {
+    this.qMetersPerSec = qMetersPerSec;
+  }
+
+  reset(): void {
+    this.variance = -1;
+    this.timestampMs = 0;
+  }
+
+  process(
+    lat: number,
+    lon: number,
+    accuracyMeters: number,
+    timestampMs: number
+  ): { lat: number; lon: number; accuracy: number } {
+    const acc = Math.max(3, accuracyMeters);
+
+    if (this.variance < 0) {
+      this.lat = lat;
+      this.lon = lon;
+      this.variance = acc * acc;
+      this.timestampMs = timestampMs;
+      return { lat: this.lat, lon: this.lon, accuracy: Math.sqrt(this.variance) };
+    }
+
+    const dtSec = Math.max(0, (timestampMs - this.timestampMs) / 1000);
+    if (dtSec > 0) {
+      // Prédiction : la variance augmente avec le temps écoulé
+      this.variance += dtSec * this.qMetersPerSec * this.qMetersPerSec;
+      this.timestampMs = timestampMs;
+    }
+
+    // Gain de Kalman K ∈ [0, 1]
+    const k = this.variance / (this.variance + acc * acc);
+    this.lat += k * (lat - this.lat);
+    this.lon += k * (lon - this.lon);
+    this.variance = (1 - k) * this.variance;
+
+    return {
+      lat: this.lat,
+      lon: this.lon,
+      accuracy: Math.sqrt(this.variance),
+    };
+  }
+}
+
+export interface PrecisionGpsStepResult {
+  accepted: boolean;
+  isLocked: boolean;
+  isAutoPaused: boolean;
+  deltaKm: number;
+  totalDistanceKm: number;
+  activeDurationSeconds: number;
+  filteredPoint: { lat: number; lon: number } | null;
+  rollingPaceFormatted: string;
+  rollingSpeedKmh: number;
+  signalQuality: GpsSignalQuality;
+  rejectReason?:
+    | 'cold_start'
+    | 'acquiring_lock'
+    | 'low_accuracy'
+    | 'auto_paused'
+    | 'below_threshold'
+    | 'too_slow'
+    | 'speed_spike'
+    | 'accel_spike'
+    | 'invalid_time';
+}
+
+const GPS_LOCK_MAX_ACCURACY_M = 20;
+const GPS_STRICT_MAX_ACCURACY_M = 22;
+const GPS_DEGRADED_MAX_ACCURACY_M = 28;
+const GPS_MAX_ACCEL_MPS2 = 4.5;
+const AUTO_PAUSE_DELAY_MS = 4000;
+const AUTO_RESUME_SPEED_MPS = 0.9;
+const ROLLING_WINDOW_MS = 20000;
+
+function getActivitySpeedLimits(activity: CardioActivityType): {
+  minSpeedMps: number;
+  maxSpeedMps: number;
+  kalmanQ: number;
+} {
+  switch (activity) {
+    case 'velo_exterieur':
+      return { minSpeedMps: 0.75, maxSpeedMps: 24.0, kalmanQ: 5.5 };
+    case 'marche_rapide':
+      return { minSpeedMps: 0.45, maxSpeedMps: 6.0, kalmanQ: 1.6 };
+    case 'course_exterieur':
+    case 'course_tapis':
+    default:
+      return { minSpeedMps: 0.75, maxSpeedMps: 11.5, kalmanQ: 2.8 };
+  }
+}
+
+/**
+ * Moteur géodésique 5 étapes calibré façon Apple Forme & Strava :
+ * 1. Stabilisation au démarrage (ignore 2 premiers points + verrouillage accuracy <= 20m)
+ * 2. Filtre de Kalman 2D
+ * 3. Seuil dynamique anti-dérive : Math.max(6, Math.min(accuracy * 0.5, 14))
+ * 4. Vitesse Doppler & plausibilité physique (min/max vitesse + accélération <= 4.5 m/s²)
+ * 5. Allure glissante 20s + Auto-Pause (4s d'immobilité -> pause, > 0.9 m/s -> reprise)
+ */
+export class PrecisionGpsTracker {
+  private autoPauseEnabled: boolean;
+  private readonly kalman: GpsKalmanFilter;
+  private readonly limits: {
+    minSpeedMps: number;
+    maxSpeedMps: number;
+    kalmanQ: number;
+  };
+
+  private coldStartIgnoredCount = 0;
+  private isLocked = false;
+  private lastAnchor: { lat: number; lon: number; timestampMs: number } | null =
+    null;
+  private lastPointTimestampMs: number | null = null;
+  private lastValidSpeedMps: number | null = null;
+  private lastGoodAccuracyMs = 0;
+
+  private totalDistanceKm = 0;
+  private activeDurationMs = 0;
+
+  // Auto-Pause state
+  private isAutoPaused = false;
+  private stationarySinceMs: number | null = null;
+
+  // Rolling 20s window
+  private rollingSamples: Array<{ timestampMs: number; distanceKm: number }> =
+    [];
+
+  constructor(activity: CardioActivityType, autoPauseEnabled = true) {
+    this.autoPauseEnabled = autoPauseEnabled;
+    this.limits = getActivitySpeedLimits(activity);
+    this.kalman = new GpsKalmanFilter(this.limits.kalmanQ);
+  }
+
+  setAutoPauseEnabled(enabled: boolean): void {
+    this.autoPauseEnabled = enabled;
+    if (!enabled && this.isAutoPaused) {
+      this.isAutoPaused = false;
+      this.stationarySinceMs = null;
+    }
+  }
+
+  /**
+   * Réinitialise la stabilisation GPS lors d'une reprise après pause manuelle
+   * sans perdre la distance ni le temps actif déjà cumulés.
+   */
+  resetSegmentOnResume(): void {
+    this.coldStartIgnoredCount = 0;
+    this.isLocked = false;
+    this.lastAnchor = null;
+    this.lastPointTimestampMs = null;
+    this.lastValidSpeedMps = null;
+    this.isAutoPaused = false;
+    this.stationarySinceMs = null;
+    this.kalman.reset();
+  }
+
+  getTotalDistanceKm(): number {
+    return this.totalDistanceKm;
+  }
+
+  getActiveDurationSeconds(): number {
+    return Math.floor(this.activeDurationMs / 1000);
+  }
+
+  getIsAutoPaused(): boolean {
+    return this.isAutoPaused;
+  }
+
+  getIsLocked(): boolean {
+    return this.isLocked;
+  }
+
+  private computeRollingMetrics(nowMs: number): {
+    rollingPaceFormatted: string;
+    rollingSpeedKmh: number;
+  } {
+    const cutoff = nowMs - ROLLING_WINDOW_MS;
+    while (
+      this.rollingSamples.length > 2 &&
+      this.rollingSamples[0].timestampMs < cutoff
+    ) {
+      this.rollingSamples.shift();
+    }
+    if (this.rollingSamples.length < 2) {
+      return {
+        rollingPaceFormatted: formatPaceMinPerKm(
+          this.getActiveDurationSeconds(),
+          this.totalDistanceKm
+        ),
+        rollingSpeedKmh: calculateSpeedKmh(
+          this.getActiveDurationSeconds(),
+          this.totalDistanceKm
+        ),
+      };
+    }
+    const oldest = this.rollingSamples[0];
+    const newest = this.rollingSamples[this.rollingSamples.length - 1];
+    const dtSec = (newest.timestampMs - oldest.timestampMs) / 1000;
+    const dKm = newest.distanceKm - oldest.distanceKm;
+    if (dtSec < 3 || dKm < 0.005) {
+      return {
+        rollingPaceFormatted: `--'--"/km`,
+        rollingSpeedKmh: 0,
+      };
+    }
+    return {
+      rollingPaceFormatted: formatPaceMinPerKm(dtSec, dKm),
+      rollingSpeedKmh: calculateSpeedKmh(dtSec, dKm),
+    };
+  }
+
+  processPoint(point: GpsPoint): PrecisionGpsStepResult {
+    const nowMs = point.timestampMs;
+
+    // Étape 1 : Stabilisation au démarrage (Anti-Cold-Start : ignore les 2 premiers points)
+    if (this.coldStartIgnoredCount < 2) {
+      this.coldStartIgnoredCount += 1;
+      return {
+        accepted: false,
+        isLocked: false,
+        isAutoPaused: false,
+        deltaKm: 0,
+        totalDistanceKm: this.totalDistanceKm,
+        activeDurationSeconds: this.getActiveDurationSeconds(),
+        filteredPoint: null,
+        rollingPaceFormatted: `--'--"/km`,
+        rollingSpeedKmh: 0,
+        signalQuality: 'acquiring',
+        rejectReason: 'cold_start',
+      };
+    }
+
+    // Verrouillage initial exigeant accuracy <= 20 m
+    if (!this.isLocked) {
+      if (point.accuracy > GPS_LOCK_MAX_ACCURACY_M) {
+        return {
+          accepted: false,
+          isLocked: false,
+          isAutoPaused: false,
+          deltaKm: 0,
+          totalDistanceKm: this.totalDistanceKm,
+          activeDurationSeconds: this.getActiveDurationSeconds(),
+          filteredPoint: null,
+          rollingPaceFormatted: `--'--"/km`,
+          rollingSpeedKmh: 0,
+          signalQuality: 'acquiring',
+          rejectReason: 'acquiring_lock',
+        };
+      }
+      const filtered = this.kalman.process(
+        point.lat,
+        point.lon,
+        point.accuracy,
+        nowMs
+      );
+      this.isLocked = true;
+      this.lastAnchor = { lat: filtered.lat, lon: filtered.lon, timestampMs: nowMs };
+      this.lastPointTimestampMs = nowMs;
+      this.lastGoodAccuracyMs = nowMs;
+      this.rollingSamples.push({
+        timestampMs: nowMs,
+        distanceKm: this.totalDistanceKm,
+      });
+
+      return {
+        accepted: true,
+        isLocked: true,
+        isAutoPaused: false,
+        deltaKm: 0,
+        totalDistanceKm: this.totalDistanceKm,
+        activeDurationSeconds: this.getActiveDurationSeconds(),
+        filteredPoint: { lat: filtered.lat, lon: filtered.lon },
+        rollingPaceFormatted: `--'--"/km`,
+        rollingSpeedKmh: 0,
+        signalQuality: getGpsSignalQuality(point.accuracy, true).quality,
+      };
+    }
+
+    const signalQuality = getGpsSignalQuality(point.accuracy, true).quality;
+
+    // Vérification horodatage croissant
+    if (
+      this.lastPointTimestampMs !== null &&
+      nowMs <= this.lastPointTimestampMs
+    ) {
+      const rolling = this.computeRollingMetrics(nowMs);
+      return {
+        accepted: false,
+        isLocked: true,
+        isAutoPaused: this.isAutoPaused,
+        deltaKm: 0,
+        totalDistanceKm: this.totalDistanceKm,
+        activeDurationSeconds: this.getActiveDurationSeconds(),
+        filteredPoint: null,
+        ...rolling,
+        signalQuality,
+        rejectReason: 'invalid_time',
+      };
+    }
+
+    const tickDtMs =
+      this.lastPointTimestampMs !== null ? nowMs - this.lastPointTimestampMs : 0;
+
+    // Étape 3 (précision) : Rejet > 22 m (ou > 28 m en mode dégradé prolongé)
+    const degradedAllowed = nowMs - this.lastGoodAccuracyMs > 8000;
+    const maxAllowedAccuracy = degradedAllowed
+      ? GPS_DEGRADED_MAX_ACCURACY_M
+      : GPS_STRICT_MAX_ACCURACY_M;
+
+    if (point.accuracy > maxAllowedAccuracy) {
+      const rolling = this.computeRollingMetrics(nowMs);
+      return {
+        accepted: false,
+        isLocked: true,
+        isAutoPaused: this.isAutoPaused,
+        deltaKm: 0,
+        totalDistanceKm: this.totalDistanceKm,
+        activeDurationSeconds: this.getActiveDurationSeconds(),
+        filteredPoint: null,
+        ...rolling,
+        signalQuality: 'acquiring',
+        rejectReason: 'low_accuracy',
+      };
+    }
+
+    if (point.accuracy <= GPS_STRICT_MAX_ACCURACY_M) {
+      this.lastGoodAccuracyMs = nowMs;
+    }
+
+    // Étape 2 : Filtre de Kalman 2D
+    const filtered = this.kalman.process(
+      point.lat,
+      point.lon,
+      point.accuracy,
+      nowMs
+    );
+
+    const anchor = this.lastAnchor!;
+    const dtFromAnchorSec = Math.max(0.001, (nowMs - anchor.timestampMs) / 1000);
+    const deltaKm = haversineDistanceKm(
+      anchor.lat,
+      anchor.lon,
+      filtered.lat,
+      filtered.lon
+    );
+    const deltaMeters = deltaKm * 1000;
+    const derivedSpeedMps = deltaMeters / dtFromAnchorSec;
+
+    const hasDoppler =
+      typeof point.speedMps === 'number' &&
+      !Number.isNaN(point.speedMps) &&
+      point.speedMps >= 0;
+    const effectiveSpeedMps = hasDoppler ? point.speedMps! : derivedSpeedMps;
+
+    // Étape 5 : Auto-Pause à l'arrêt (4s immobile -> pause, > 0.9 m/s -> reprise)
+    const isMovingFastEnoughToResume =
+      effectiveSpeedMps > AUTO_RESUME_SPEED_MPS &&
+      (!hasDoppler || derivedSpeedMps > 0.45);
+    const isStationary =
+      (hasDoppler && point.speedMps! < this.limits.minSpeedMps) ||
+      (!hasDoppler && derivedSpeedMps < this.limits.minSpeedMps);
+
+    if (this.autoPauseEnabled) {
+      if (this.isAutoPaused) {
+        if (isMovingFastEnoughToResume) {
+          this.isAutoPaused = false;
+          this.stationarySinceMs = null;
+          this.lastAnchor = {
+            lat: filtered.lat,
+            lon: filtered.lon,
+            timestampMs: nowMs,
+          };
+          this.lastPointTimestampMs = nowMs;
+          this.lastValidSpeedMps = effectiveSpeedMps;
+          const rolling = this.computeRollingMetrics(nowMs);
+          return {
+            accepted: true,
+            isLocked: true,
+            isAutoPaused: false,
+            deltaKm: 0,
+            totalDistanceKm: this.totalDistanceKm,
+            activeDurationSeconds: this.getActiveDurationSeconds(),
+            filteredPoint: { lat: filtered.lat, lon: filtered.lon },
+            ...rolling,
+            signalQuality,
+          };
+        }
+
+        // Toujours en Auto-Pause : on fige temps actif & distance
+        this.lastPointTimestampMs = nowMs;
+        const rolling = this.computeRollingMetrics(nowMs);
+        return {
+          accepted: false,
+          isLocked: true,
+          isAutoPaused: true,
+          deltaKm: 0,
+          totalDistanceKm: this.totalDistanceKm,
+          activeDurationSeconds: this.getActiveDurationSeconds(),
+          filteredPoint: null,
+          ...rolling,
+          signalQuality,
+          rejectReason: 'auto_paused',
+        };
+      }
+
+      if (isStationary) {
+        if (this.stationarySinceMs === null) {
+          this.stationarySinceMs = nowMs;
+        }
+        if (nowMs - this.stationarySinceMs >= AUTO_PAUSE_DELAY_MS) {
+          this.isAutoPaused = true;
+          this.lastPointTimestampMs = nowMs;
+          const rolling = this.computeRollingMetrics(nowMs);
+          return {
+            accepted: false,
+            isLocked: true,
+            isAutoPaused: true,
+            deltaKm: 0,
+            totalDistanceKm: this.totalDistanceKm,
+            activeDurationSeconds: this.getActiveDurationSeconds(),
+            filteredPoint: null,
+            ...rolling,
+            signalQuality,
+            rejectReason: 'auto_paused',
+          };
+        }
+      } else {
+        this.stationarySinceMs = null;
+      }
+    }
+
+    // Cumul du temps actif hors Auto-Pause
+    if (!this.isAutoPaused && tickDtMs > 0) {
+      this.activeDurationMs += tickDtMs;
+    }
+    this.lastPointTimestampMs = nowMs;
+
+    // Étape 4 : Plausibilité physique (sauts aberrants & accélération > 4.5 m/s²)
+    if (derivedSpeedMps > this.limits.maxSpeedMps) {
+      const rolling = this.computeRollingMetrics(nowMs);
+      return {
+        accepted: false,
+        isLocked: true,
+        isAutoPaused: this.isAutoPaused,
+        deltaKm: 0,
+        totalDistanceKm: this.totalDistanceKm,
+        activeDurationSeconds: this.getActiveDurationSeconds(),
+        filteredPoint: null,
+        ...rolling,
+        signalQuality,
+        rejectReason: 'speed_spike',
+      };
+    }
+
+    if (this.lastValidSpeedMps !== null && dtFromAnchorSec > 0) {
+      const accelMps2 =
+        Math.abs(derivedSpeedMps - this.lastValidSpeedMps) / dtFromAnchorSec;
+      if (accelMps2 > GPS_MAX_ACCEL_MPS2 && derivedSpeedMps > this.limits.minSpeedMps * 2) {
+        const rolling = this.computeRollingMetrics(nowMs);
+        return {
+          accepted: false,
+          isLocked: true,
+          isAutoPaused: this.isAutoPaused,
+          deltaKm: 0,
+          totalDistanceKm: this.totalDistanceKm,
+          activeDurationSeconds: this.getActiveDurationSeconds(),
+          filteredPoint: null,
+          ...rolling,
+          signalQuality,
+          rejectReason: 'accel_spike',
+        };
+      }
+    }
+
+    // Rejet mouvement trop lent (immobilité / piétinement)
+    if (isStationary) {
+      const rolling = this.computeRollingMetrics(nowMs);
+      return {
+        accepted: false,
+        isLocked: true,
+        isAutoPaused: this.isAutoPaused,
+        deltaKm: 0,
+        totalDistanceKm: this.totalDistanceKm,
+        activeDurationSeconds: this.getActiveDurationSeconds(),
+        filteredPoint: null,
+        ...rolling,
+        signalQuality,
+        rejectReason: 'too_slow',
+      };
+    }
+
+    // Étape 3 : Seuil dynamique anti-dérive
+    const minDistanceMeters = Math.max(
+      6,
+      Math.min(point.accuracy * 0.5, 14)
+    );
+    if (deltaMeters < minDistanceMeters) {
+      const rolling = this.computeRollingMetrics(nowMs);
+      return {
+        accepted: false,
+        isLocked: true,
+        isAutoPaused: this.isAutoPaused,
+        deltaKm: 0,
+        totalDistanceKm: this.totalDistanceKm,
+        activeDurationSeconds: this.getActiveDurationSeconds(),
+        filteredPoint: null,
+        ...rolling,
+        signalQuality,
+        rejectReason: 'below_threshold',
+      };
+    }
+
+    // Point validé ! On cumule la distance de Haversine et on déplace l'ancre.
+    this.totalDistanceKm += deltaKm;
+    this.lastAnchor = {
+      lat: filtered.lat,
+      lon: filtered.lon,
+      timestampMs: nowMs,
+    };
+    this.lastValidSpeedMps = effectiveSpeedMps;
+    this.rollingSamples.push({
+      timestampMs: nowMs,
+      distanceKm: this.totalDistanceKm,
+    });
+
+    const rolling = this.computeRollingMetrics(nowMs);
+    return {
+      accepted: true,
+      isLocked: true,
+      isAutoPaused: false,
+      deltaKm,
+      totalDistanceKm: this.totalDistanceKm,
+      activeDurationSeconds: this.getActiveDurationSeconds(),
+      filteredPoint: { lat: filtered.lat, lon: filtered.lon },
+      ...rolling,
+      signalQuality,
+    };
+  }
 }
 

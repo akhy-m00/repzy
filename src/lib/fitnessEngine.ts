@@ -28,6 +28,8 @@ export type ZoneCorps = 'haut' | 'bas';
 
 export interface ProfilUtilisateur {
   nom: string;
+  prenom?: string;
+  nomFamille?: string;
   sexe: Sexe;
   age: number;
   tailleCm: number;

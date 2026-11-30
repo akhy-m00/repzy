@@ -118,13 +118,26 @@ body {
   background-color: var(--bg-main);
   color: var(--text-primary);
   font-family:
-    'Inter',
+    'Plus Jakarta Sans',
     -apple-system,
     BlinkMacSystemFont,
     'Segoe UI',
     Roboto,
     sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+.font-display,
+h1,
+h2,
+h3 {
+  font-family:
+    'Barlow Condensed',
+    'Plus Jakarta Sans',
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  letter-spacing: 0.015em;
 }
 
 .tabular-nums {

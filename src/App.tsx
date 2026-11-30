@@ -30,6 +30,7 @@ import {
 } from './services/storageService';
 import { useTheme } from './hooks/useTheme';
 import { RepzyLogo } from './components/RepzyLogo';
+import { AthleteLoginScreen } from './components/AthleteLoginScreen';
 import { LandingPage } from './components/LandingPage';
 import { ProfileTab } from './components/ProfileTab';
 import { RoadmapTab } from './components/RoadmapTab';
@@ -43,7 +44,7 @@ import {
 } from './components/InstallDemoModal';
 
 type TabKey = 'profile' | 'roadmap' | 'calendar' | 'workout' | 'stats';
-type ViewMode = 'landing' | 'app';
+type ViewMode = 'login' | 'landing' | 'app';
 
 const TABS: Array<{
   key: TabKey;
@@ -59,7 +60,8 @@ const TABS: Array<{
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
-  const [view, setView] = useState<ViewMode>('landing');
+  const [view, setView] = useState<ViewMode>('login');
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<TabKey>('profile');
   const [workoutMode, setWorkoutMode] = useState<'musculation' | 'cardio'>(
     'musculation'
@@ -96,6 +98,14 @@ export default function App() {
   const personalizedName = hasPersonalizedName(profile)
     ? profile!.nom.trim()
     : null;
+  const athleteFirstName =
+    profile?.prenom?.trim() ||
+    (personalizedName ? personalizedName.split(/\s+/)[0] : null);
+  const athleteLastName =
+    profile?.nomFamille?.trim() ||
+    (personalizedName && personalizedName.includes(' ')
+      ? personalizedName.split(/\s+/).slice(1).join(' ')
+      : null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -143,7 +153,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void refreshAll(false);
+    let active = true;
+    const init = async () => {
+      await refreshAll(false);
+      if (!active) return;
+      try {
+        const existing = await storageService.getProfile();
+        if (hasPersonalizedName(existing)) {
+          setView('app');
+        } else {
+          setView('login');
+        }
+      } catch {
+        setView('login');
+      } finally {
+        if (active) setAuthChecked(true);
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
   }, [refreshAll]);
 
   useEffect(() => {
@@ -190,6 +220,53 @@ export default function App() {
     } catch {
       // Ignore prompt errors
     }
+  };
+
+  const handleAthleteLogin = async (firstName: string, lastName: string) => {
+    const cleanFirst = firstName.trim();
+    const cleanLast = lastName.trim();
+    const fullName = `${cleanFirst} ${cleanLast}`.trim();
+    try {
+      const existing = await storageService.getProfile();
+      const nextProfile: ProfilUtilisateur = existing
+        ? {
+            ...existing,
+            nom: fullName,
+            prenom: cleanFirst,
+            nomFamille: cleanLast,
+          }
+        : {
+            ...createDefaultProfile(fullName),
+            prenom: cleanFirst,
+            nomFamille: cleanLast,
+          };
+      await storageService.saveProfile(nextProfile);
+      setProfile(nextProfile);
+    } catch {
+      setProfile((prev) =>
+        prev
+          ? { ...prev, nom: fullName, prenom: cleanFirst, nomFamille: cleanLast }
+          : {
+              ...createDefaultProfile(fullName),
+              prenom: cleanFirst,
+              nomFamille: cleanLast,
+            }
+      );
+    }
+    setActiveTab('profile');
+    setView('app');
+    showToast(`Bienvenue, ${fullName} !`);
+  };
+
+  const handleContinueExistingAthlete = async () => {
+    if (!profile) {
+      await refreshAll(true);
+    }
+    setView('app');
+  };
+
+  const handleLogoutAthlete = () => {
+    setView('login');
   };
 
   const handleSaveFirstName = async (firstName: string) => {
@@ -396,6 +473,27 @@ export default function App() {
     window.location.reload();
   };
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[var(--bg-main)] text-[var(--text-secondary)] text-sm">
+        Chargement de REPZY…
+      </div>
+    );
+  }
+
+  if (view === 'login') {
+    return (
+      <AthleteLoginScreen
+        existingFirstName={athleteFirstName}
+        existingLastName={athleteLastName}
+        onLogin={handleAthleteLogin}
+        onContinueExisting={
+          personalizedName ? () => void handleContinueExistingAthlete() : undefined
+        }
+      />
+    );
+  }
+
   if (view === 'landing') {
     return (
       <>
@@ -445,7 +543,10 @@ export default function App() {
               </button>
               {personalizedName && (
                 <span className="hidden xs:inline-block sm:inline-block truncate text-xs font-semibold text-[var(--text-secondary)] border-l border-[var(--border-subtle)] pl-2">
-                  Salut, <strong className="text-[var(--text-primary)]">{personalizedName}</strong>
+                  Bienvenue,{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {personalizedName}
+                  </strong>
                 </span>
               )}
               {isOffline && (
@@ -518,10 +619,15 @@ export default function App() {
             {activeTab === 'profile' && (
               <ProfileTab
                 profile={profile}
+                workouts={workouts}
+                cardioSessions={cardioSessions}
+                plannedSessions={plannedSessions}
+                weighIns={weighIns}
                 onSaveProfile={handleSaveProfile}
                 onExportJSON={handleExportJSON}
                 onImportJSON={handleImportJSON}
                 onResetAllData={handleResetAllData}
+                onLogoutAthlete={handleLogoutAthlete}
               />
             )}
             {activeTab === 'roadmap' && (

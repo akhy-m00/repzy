@@ -33,6 +33,7 @@ import type {
   SeancePlanifiee,
 } from '../services/storageService';
 import { BodyTrackingSection } from './BodyTrackingSection';
+import { ProgressionMarginCard } from './ProgressionMarginCard';
 import { UnifiedHistorySection } from './UnifiedHistorySection';
 
 interface StatsTabProps {
@@ -163,6 +164,15 @@ export const StatsTab: React.FC<StatsTabProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Carte Marge de Progression (Jour 1 vs Aujourd'hui) */}
+      <ProgressionMarginCard
+        profile={profile}
+        workouts={workouts}
+        cardioSessions={cardioSessions}
+        plannedSessions={plannedSessions}
+        weighIns={weighIns}
+      />
+
       {/* Carte Bilan Hebdomadaire & Diagnostic Honnête + Export PDF */}
       <section className="repzy-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
