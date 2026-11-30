@@ -22,6 +22,7 @@ import {
   type JourProgramme,
   type ProgrammeAdapte,
 } from '../lib/programGenerator';
+import { isProfileComplete } from '../services/storageService';
 import { ExerciseLabel } from './ExerciseLabel';
 import { TermHint } from './TermHint';
 
@@ -51,8 +52,15 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
   const [frequence, setFrequence] = useState<FrequenceSemaine>(3);
   const [appliedCalendar, setAppliedCalendar] = useState(false);
 
-  const plan = useMemo(() => calculateNutritionPlan(profile), [profile]);
-  const roadmap = useMemo(() => generateRoadmap(profile), [profile]);
+  const profileReady = isProfileComplete(profile);
+  const plan = useMemo(
+    () => (profileReady ? calculateNutritionPlan(profile) : null),
+    [profile, profileReady]
+  );
+  const roadmap = useMemo(
+    () => (profileReady ? generateRoadmap(profile) : null),
+    [profile, profileReady]
+  );
   const adaptedProgram = useMemo(
     () =>
       generateAdaptedProgram(
@@ -78,72 +86,91 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Bannière Progression Globale */}
-      <section className="repzy-card p-5 space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-              Feuille de Route Automatique
-            </p>
-            <h2 className="text-2xl font-extrabold mt-1 tabular-nums">
-              {profile.poidsInitialKg} kg →{' '}
-              <span className="text-[var(--accent)]">
-                {profile.poidsCibleKg} kg
+      {/* Bannière Progression Globale (ou état vierge si profil non encore renseigné) */}
+      {!profileReady || !plan || !roadmap ? (
+        <section className="repzy-card p-5 space-y-2.5">
+          <p className="text-xs uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+            Feuille de Route Automatique
+          </p>
+          <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] leading-relaxed">
+            Complète ton profil (âge, taille, poids actuel et poids cible) dans
+            l’onglet <strong>Profil</strong> pour générer tes paliers
+            hebdomadaires et tes 4 grandes étapes datées. En attendant, tu peux
+            déjà explorer ton programme adapté ci-dessous.
+          </div>
+        </section>
+      ) : (
+        <section className="repzy-card p-5 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+                Feuille de Route Automatique
+              </p>
+              <h2 className="text-2xl font-extrabold mt-1 tabular-nums">
+                {profile.poidsInitialKg} kg →{' '}
+                <span className="text-[var(--accent)]">
+                  {profile.poidsCibleKg} kg
+                </span>
+              </h2>
+            </div>
+            <div className="text-right">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-[var(--accent-soft)] text-[var(--accent)] tabular-nums">
+                <Target className="w-3.5 h-3.5" /> {progressPct} %
               </span>
-            </h2>
+            </div>
           </div>
-          <div className="text-right">
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-[var(--accent-soft)] text-[var(--accent)] tabular-nums">
-              <Target className="w-3.5 h-3.5" /> {progressPct} %
-            </span>
-          </div>
-        </div>
 
-        {/* Barre de progression globale */}
-        <div className="space-y-1.5">
-          <div className="h-3 w-full rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{
-                width: `${progressPct}%`,
-                backgroundColor: 'var(--accent)',
-              }}
-            />
+          <div className="space-y-1.5">
+            <div className="h-3 w-full rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${progressPct}%`,
+                  backgroundColor: 'var(--accent)',
+                }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] tabular-nums">
+              <span>Actuel : {profile.poidsActuelKg} kg</span>
+              <span>
+                {roadmap.dureeTotaleSemaines} semaines · Fin estimée{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {formatDateFr(roadmap.dateFinEstimeeISO)}
+                </strong>
+              </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] tabular-nums">
-            <span>Actuel : {profile.poidsActuelKg} kg</span>
-            <span>
-              {roadmap.dureeTotaleSemaines} semaines · Fin estimée{' '}
-              <strong className="text-[var(--text-primary)]">
-                {formatDateFr(roadmap.dateFinEstimeeISO)}
-              </strong>
-            </span>
-          </div>
-        </div>
 
-        <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-          <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-            <p className="text-[11px] text-[var(--text-secondary)]">Écart total</p>
-            <p className="text-sm font-bold tabular-nums mt-0.5">
-              {roadmap.ecartTotalKg >= 0 ? '+' : ''}
-              {roadmap.ecartTotalKg} kg
-            </p>
+          <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Écart total
+              </p>
+              <p className="text-sm font-bold tabular-nums mt-0.5">
+                {roadmap.ecartTotalKg >= 0 ? '+' : ''}
+                {roadmap.ecartTotalKg} kg
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Rythme cible
+              </p>
+              <p className="text-sm font-bold tabular-nums mt-0.5">
+                {plan.rythmeHebdoEffectifKg >= 0 ? '+' : ''}
+                {plan.rythmeHebdoEffectifKg} kg/sem
+              </p>
+            </div>
+            <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Apport visé
+              </p>
+              <p className="text-sm font-bold tabular-nums mt-0.5 text-[var(--accent)]">
+                {plan.macros.caloriesCibles} kcal
+              </p>
+            </div>
           </div>
-          <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-            <p className="text-[11px] text-[var(--text-secondary)]">Rythme cible</p>
-            <p className="text-sm font-bold tabular-nums mt-0.5">
-              {plan.rythmeHebdoEffectifKg >= 0 ? '+' : ''}
-              {plan.rythmeHebdoEffectifKg} kg/sem
-            </p>
-          </div>
-          <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
-            <p className="text-[11px] text-[var(--text-secondary)]">Apport visé</p>
-            <p className="text-sm font-bold tabular-nums mt-0.5 text-[var(--accent)]">
-              {plan.macros.caloriesCibles} kcal
-            </p>
-          </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* ====================================================================
        * MON PROGRAMME ADAPTÉ (PRÉ-CALIBRÉ PAR MORPHOLOGIE)
@@ -255,138 +282,145 @@ export const RoadmapTab: React.FC<RoadmapTabProps> = ({
         </button>
       </section>
 
-      {/* 4 Grandes Étapes Intermédiaires */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between px-1">
-          <h3 className="text-sm font-bold flex items-center gap-2">
-            <Flag className="w-4 h-4 text-[var(--accent)]" />
-            Les 4 Grandes Étapes
-          </h3>
-          <span className="text-xs text-[var(--text-secondary)]">
-            Paliers de 25 %
-          </span>
-        </div>
+      {/* 4 Grandes Étapes Intermédiaires (si profil complété) */}
+      {roadmap && (
+        <>
+          <section className="space-y-3">
+            <div className="flex items-center justify-between px-1">
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <Flag className="w-4 h-4 text-[var(--accent)]" />
+                Les 4 Grandes Étapes
+              </h3>
+              <span className="text-xs text-[var(--text-secondary)]">
+                Paliers de 25 %
+              </span>
+            </div>
 
-        <div className="space-y-3">
-          {roadmap.etapesIntermediaires.map((etape) => {
-            const isDone = etape.statut === 'atteinte';
-            const isCurrent = etape.statut === 'en_cours';
+            <div className="space-y-3">
+              {roadmap.etapesIntermediaires.map((etape) => {
+                const isDone = etape.statut === 'atteinte';
+                const isCurrent = etape.statut === 'en_cours';
 
-            return (
-              <div
-                key={etape.numero}
-                className={`repzy-card p-4 transition ${
-                  isCurrent ? 'border-[var(--accent)]' : ''
-                }`}
-              >
-                <div className="flex items-start gap-3.5">
-                  <div className="mt-0.5 shrink-0">
-                    {isDone ? (
-                      <CheckCircle2 className="w-6 h-6 text-[var(--accent)]" />
-                    ) : isCurrent ? (
-                      <div className="w-6 h-6 rounded-full border-2 border-[var(--accent)] flex items-center justify-center">
-                        <span className="w-2.5 h-2.5 rounded-full bg-[var(--accent)]" />
+                return (
+                  <div
+                    key={etape.numero}
+                    className={`repzy-card p-4 transition ${
+                      isCurrent ? 'border-[var(--accent)]' : ''
+                    }`}
+                  >
+                    <div className="flex items-start gap-3.5">
+                      <div className="mt-0.5 shrink-0">
+                        {isDone ? (
+                          <CheckCircle2 className="w-6 h-6 text-[var(--accent)]" />
+                        ) : isCurrent ? (
+                          <div className="w-6 h-6 rounded-full border-2 border-[var(--accent)] flex items-center justify-center">
+                            <span className="w-2.5 h-2.5 rounded-full bg-[var(--accent)]" />
+                          </div>
+                        ) : (
+                          <Circle className="w-6 h-6 text-[var(--text-muted)]" />
+                        )}
                       </div>
-                    ) : (
-                      <Circle className="w-6 h-6 text-[var(--text-muted)]" />
-                    )}
-                  </div>
 
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                        Étape {etape.numero} · {etape.progressionPct} %
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                            Étape {etape.numero} · {etape.progressionPct} %
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                              isDone
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : isCurrent
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {isDone
+                              ? 'Validée'
+                              : isCurrent
+                                ? 'En cours'
+                                : 'À venir'}
+                          </span>
+                        </div>
+
+                        <h4 className="text-base font-bold mt-1">
+                          {etape.titre}
+                        </h4>
+                        <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                          {etape.description}
+                        </p>
+
+                        <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-[var(--border-subtle)] text-xs tabular-nums">
+                          <span className="font-bold text-[var(--accent)]">
+                            Cible : {etape.poidsCibleKg} kg
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                            <Calendar className="w-3.5 h-3.5" />
+                            Semaine {etape.semaineEstimee} (
+                            {formatDateFr(etape.dateEstimeeISO)})
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Paliers Hebdomadaires */}
+          <section className="repzy-card overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowWeekly((v) => !v)}
+              className="w-full p-4 flex items-center justify-between text-left cursor-pointer hover:bg-[var(--bg-elevated)]/40 transition"
+            >
+              <div>
+                <h3 className="text-sm font-bold">
+                  Détail des paliers hebdomadaires
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  {roadmap.paliersHebdomadaires.length} jalons (Semaine 0 à
+                  Semaine {roadmap.dureeTotaleSemaines})
+                </p>
+              </div>
+              {showWeekly ? (
+                <ChevronUp className="w-5 h-5 text-[var(--text-secondary)]" />
+              ) : (
+                <ChevronDown className="w-5 h-5 text-[var(--text-secondary)]" />
+              )}
+            </button>
+
+            {showWeekly && (
+              <div className="border-t border-[var(--border-subtle)] max-h-80 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                {roadmap.paliersHebdomadaires.map((palier) => (
+                  <div
+                    key={palier.semaine}
+                    className="px-4 py-2.5 flex items-center justify-between text-xs tabular-nums"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="font-bold w-14 text-[var(--text-secondary)]">
+                        Sem. {palier.semaine}
                       </span>
-                      <span
-                        className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                          isDone
-                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                            : isCurrent
-                              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                              : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {isDone
-                          ? 'Validée'
-                          : isCurrent
-                            ? 'En cours'
-                            : 'À venir'}
+                      <span className="text-[var(--text-secondary)]">
+                        {formatDateFr(palier.dateISO)}
                       </span>
                     </div>
-
-                    <h4 className="text-base font-bold mt-1">{etape.titre}</h4>
-                    <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                      {etape.description}
-                    </p>
-
-                    <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-[var(--border-subtle)] text-xs tabular-nums">
-                      <span className="font-bold text-[var(--accent)]">
-                        Cible : {etape.poidsCibleKg} kg
+                    <div className="flex items-center gap-3">
+                      <span className="font-bold text-[var(--text-primary)]">
+                        {palier.poidsPrevuKg} kg
                       </span>
-                      <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                        <Calendar className="w-3.5 h-3.5" />
-                        Semaine {etape.semaineEstimee} ({formatDateFr(etape.dateEstimeeISO)})
+                      <span className="w-10 text-right font-semibold text-[var(--accent)]">
+                        {palier.progressionPct}%
                       </span>
                     </div>
                   </div>
-                </div>
+                ))}
               </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Paliers Hebdomadaires */}
-      <section className="repzy-card overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowWeekly((v) => !v)}
-          className="w-full p-4 flex items-center justify-between text-left cursor-pointer hover:bg-[var(--bg-elevated)]/40 transition"
-        >
-          <div>
-            <h3 className="text-sm font-bold">
-              Détail des paliers hebdomadaires
-            </h3>
-            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              {roadmap.paliersHebdomadaires.length} jalons (Semaine 0 à Semaine{' '}
-              {roadmap.dureeTotaleSemaines})
-            </p>
-          </div>
-          {showWeekly ? (
-            <ChevronUp className="w-5 h-5 text-[var(--text-secondary)]" />
-          ) : (
-            <ChevronDown className="w-5 h-5 text-[var(--text-secondary)]" />
-          )}
-        </button>
-
-        {showWeekly && (
-          <div className="border-t border-[var(--border-subtle)] max-h-80 overflow-y-auto divide-y divide-[var(--border-subtle)]">
-            {roadmap.paliersHebdomadaires.map((palier) => (
-              <div
-                key={palier.semaine}
-                className="px-4 py-2.5 flex items-center justify-between text-xs tabular-nums"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="font-bold w-14 text-[var(--text-secondary)]">
-                    Sem. {palier.semaine}
-                  </span>
-                  <span className="text-[var(--text-secondary)]">
-                    {formatDateFr(palier.dateISO)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="font-bold text-[var(--text-primary)]">
-                    {palier.poidsPrevuKg} kg
-                  </span>
-                  <span className="w-10 text-right font-semibold text-[var(--accent)]">
-                    {palier.progressionPct}%
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 };

@@ -8,6 +8,7 @@ import {
   Dumbbell,
   Flame,
   RotateCcw,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import {
@@ -19,6 +20,7 @@ import {
   type ProfilUtilisateur,
   type Sexe,
 } from '../lib/fitnessEngine';
+import { isProfileComplete } from '../services/storageService';
 import { TermHint } from './TermHint';
 import { MorphologyIllustration } from './BrandIllustrations';
 
@@ -27,6 +29,7 @@ interface ProfileTabProps {
   onSaveProfile: (next: ProfilUtilisateur) => Promise<void>;
   onExportJSON: () => Promise<void>;
   onImportJSON: (file: File) => Promise<void>;
+  onResetAllData: () => Promise<void>;
 }
 
 const MORPHOLOGIES: Array<{
@@ -74,15 +77,21 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onSaveProfile,
   onExportJSON,
   onImportJSON,
+  onResetAllData,
 }) => {
   const [draft, setDraft] = useState<ProfilUtilisateur>(profile);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
     setDraft(profile);
   }, [profile]);
 
-  const plan = useMemo(() => calculateNutritionPlan(draft), [draft]);
+  const profileReady = isProfileComplete(draft);
+  const plan = useMemo(
+    () => (profileReady ? calculateNutritionPlan(draft) : null),
+    [draft, profileReady]
+  );
   const training = useMemo(
     () => getTrainingRecommendations(draft.morphologie),
     [draft.morphologie]
@@ -97,7 +106,13 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onSaveProfile(draft);
+    const toSave: ProfilUtilisateur = {
+      ...draft,
+      poidsInitialKg:
+        draft.poidsInitialKg > 0 ? draft.poidsInitialKg : draft.poidsActuelKg,
+    };
+    setDraft(toSave);
+    await onSaveProfile(toSave);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2200);
   };
@@ -115,13 +130,22 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
     e.target.value = '';
   };
 
-  const totalMacroKcal =
-    plan.macros.proteinesKcal +
-    plan.macros.lipidesKcal +
-    plan.macros.glucidesKcal;
-  const pctProt = Math.round((plan.macros.proteinesKcal / totalMacroKcal) * 100);
-  const pctLip = Math.round((plan.macros.lipidesKcal / totalMacroKcal) * 100);
-  const pctGluc = Math.max(0, 100 - pctProt - pctLip);
+  const caloriesDisplay = plan ? plan.macros.caloriesCibles : 0;
+  const bmrDisplay = plan ? plan.bmr : 0;
+  const tdeeDisplay = plan ? plan.tdeeAjuste : 0;
+  const protG = plan ? plan.macros.proteinesG : 0;
+  const lipG = plan ? plan.macros.lipidesG : 0;
+  const glucG = plan ? plan.macros.glucidesG : 0;
+  const protKcal = plan ? plan.macros.proteinesKcal : 0;
+  const lipKcal = plan ? plan.macros.lipidesKcal : 0;
+  const glucKcal = plan ? plan.macros.glucidesKcal : 0;
+
+  const totalMacroKcal = protKcal + lipKcal + glucKcal;
+  const pctProt =
+    totalMacroKcal > 0 ? Math.round((protKcal / totalMacroKcal) * 100) : 0;
+  const pctLip =
+    totalMacroKcal > 0 ? Math.round((lipKcal / totalMacroKcal) * 100) : 0;
+  const pctGluc = totalMacroKcal > 0 ? Math.max(0, 100 - pctProt - pctLip) : 0;
 
   return (
     <div className="space-y-5">
@@ -134,7 +158,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             </p>
             <div className="flex items-baseline gap-2 mt-1">
               <span className="text-4xl font-extrabold tracking-tight tabular-nums text-[var(--accent)]">
-                {plan.macros.caloriesCibles}
+                {caloriesDisplay}
               </span>
               <span className="text-sm font-semibold text-[var(--text-secondary)]">
                 kcal / jour
@@ -144,14 +168,21 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           <div className="text-right text-xs space-y-1.5 tabular-nums">
             <div className="px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] font-medium">
               <TermHint term="BMR" showParenthesis={false} /> :{' '}
-              <span className="font-bold">{plan.bmr}</span> kcal
+              <span className="font-bold">{bmrDisplay}</span> kcal
             </div>
             <div className="px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] font-medium">
               <TermHint term="TDEE" showParenthesis={false} /> :{' '}
-              <span className="font-bold">{plan.tdeeAjuste}</span> kcal
+              <span className="font-bold">{tdeeDisplay}</span> kcal
             </div>
           </div>
         </div>
+
+        {!profileReady && (
+          <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]">
+            Complète ton âge, ta taille, ton poids actuel et ton poids cible
+            ci-dessous pour activer tes calculs morphologiques exacts.
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
           <TermHint term="BMR" />
@@ -159,7 +190,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         </div>
 
         {/* Alerte Garde-fou BMR */}
-        {plan.plancherBmrActif && (
+        {plan?.plancherBmrActif && (
           <div className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning)]/10 text-xs leading-relaxed">
             <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--warning)] mt-0.5" />
             <span>
@@ -220,10 +251,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 Protéines
               </div>
               <p className="text-lg font-extrabold tabular-nums mt-0.5">
-                {plan.macros.proteinesG} g
+                {protG} g
               </p>
               <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                {plan.macros.proteinesKcal} kcal ({pctProt}%)
+                {protKcal} kcal ({pctProt}%)
               </p>
             </div>
 
@@ -236,10 +267,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 Lipides
               </div>
               <p className="text-lg font-extrabold tabular-nums mt-0.5">
-                {plan.macros.lipidesG} g
+                {lipG} g
               </p>
               <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                {plan.macros.lipidesKcal} kcal ({pctLip}%)
+                {lipKcal} kcal ({pctLip}%)
               </p>
             </div>
 
@@ -252,10 +283,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 Glucides
               </div>
               <p className="text-lg font-extrabold tabular-nums mt-0.5">
-                {plan.macros.glucidesG} g
+                {glucG} g
               </p>
               <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                {plan.macros.glucidesKcal} kcal ({pctGluc}%)
+                {glucKcal} kcal ({pctGluc}%)
               </p>
             </div>
           </div>
@@ -290,8 +321,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             Paramètres Physiologiques
           </h2>
           <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-            Rythme : {plan.rythmeHebdoEffectifKg >= 0 ? '+' : ''}
-            {plan.rythmeHebdoEffectifKg} kg/sem
+            Rythme :{' '}
+            {plan
+              ? `${plan.rythmeHebdoEffectifKg >= 0 ? '+' : ''}${plan.rythmeHebdoEffectifKg} kg/sem`
+              : '—'}
           </span>
         </div>
 
@@ -354,8 +387,11 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               required
               min={14}
               max={95}
-              value={draft.age}
-              onChange={(e) => handleChange('age', Number(e.target.value))}
+              placeholder="ex. 24"
+              value={draft.age > 0 ? draft.age : ''}
+              onChange={(e) =>
+                handleChange('age', e.target.value ? Number(e.target.value) : 0)
+              }
               className="repzy-input tabular-nums"
             />
             <span className="field-error">Entre 14 et 95 ans.</span>
@@ -374,8 +410,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               required
               min={120}
               max={230}
-              value={draft.tailleCm}
-              onChange={(e) => handleChange('tailleCm', Number(e.target.value))}
+              placeholder="ex. 180"
+              value={draft.tailleCm > 0 ? draft.tailleCm : ''}
+              onChange={(e) =>
+                handleChange(
+                  'tailleCm',
+                  e.target.value ? Number(e.target.value) : 0
+                )
+              }
               className="repzy-input tabular-nums"
             />
             <span className="field-error">Entre 120 et 230 cm.</span>
@@ -395,9 +437,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               required
               min={35}
               max={220}
-              value={draft.poidsActuelKg}
+              placeholder="ex. 65"
+              value={draft.poidsActuelKg > 0 ? draft.poidsActuelKg : ''}
               onChange={(e) => {
-                const val = Number(e.target.value);
+                const val = e.target.value ? Number(e.target.value) : 0;
                 handleChange('poidsActuelKg', val);
               }}
               className="repzy-input tabular-nums"
@@ -419,8 +462,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               required
               min={35}
               max={220}
-              value={draft.poidsCibleKg}
-              onChange={(e) => handleChange('poidsCibleKg', Number(e.target.value))}
+              placeholder="ex. 72"
+              value={draft.poidsCibleKg > 0 ? draft.poidsCibleKg : ''}
+              onChange={(e) =>
+                handleChange(
+                  'poidsCibleKg',
+                  e.target.value ? Number(e.target.value) : 0
+                )
+              }
               className="repzy-input tabular-nums"
             />
             <span className="field-error">Entre 35 et 220 kg.</span>
@@ -583,6 +632,47 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               className="hidden"
             />
           </label>
+        </div>
+
+        {/* Gestion des données : Remettre mes données à zéro (confirmation en 2 temps) */}
+        <div className="pt-3 mt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+          <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--text-secondary)]">
+            Gestion des données
+          </p>
+
+          {!confirmReset ? (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="w-full min-h-11 px-3 rounded-xl border border-[var(--danger)]/35 bg-[var(--danger)]/10 text-[var(--danger)] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              Remettre mes données à zéro
+            </button>
+          ) : (
+            <div className="p-3.5 rounded-xl border border-[var(--danger)]/50 bg-[var(--danger)]/10 space-y-2.5">
+              <p className="text-xs font-semibold text-[var(--text-primary)] leading-relaxed">
+                Es-tu sûr de vouloir effacer tout l’historique (profil, séances,
+                pesées, mensurations, photos, cardio) et repartir à 0 ?
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void onResetAllData()}
+                  className="min-h-11 rounded-xl bg-[var(--danger)] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  Oui, tout effacer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="repzy-btn-secondary min-h-11 text-xs cursor-pointer"
+                >
+                  Annuler
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
     </div>

@@ -1393,3 +1393,4 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     </div>
   );
 };
+

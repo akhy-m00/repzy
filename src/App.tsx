@@ -373,6 +373,20 @@ export default function App() {
     }
   };
 
+  const handleResetAllData = async () => {
+    try {
+      await storageService.clearAllData();
+    } catch {
+      // Ignore IndexedDB errors
+    }
+    try {
+      localStorage.clear();
+    } catch {
+      // Ignore storage errors
+    }
+    window.location.reload();
+  };
+
   if (view === 'landing') {
     return (
       <>
@@ -494,6 +508,7 @@ export default function App() {
                 onSaveProfile={handleSaveProfile}
                 onExportJSON={handleExportJSON}
                 onImportJSON={handleImportJSON}
+                onResetAllData={handleResetAllData}
               />
             )}
             {activeTab === 'roadmap' && (

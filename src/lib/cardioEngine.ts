@@ -311,3 +311,4 @@ export function buildFrenchVoiceAnnouncement(
 
   return `${header} Temps total : ${timePart}.`;
 }
+

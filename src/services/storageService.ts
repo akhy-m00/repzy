@@ -192,17 +192,27 @@ export function createDefaultProfile(firstName = ''): ProfilUtilisateur {
   return {
     nom: firstName,
     sexe: 'homme',
-    age: 24,
-    tailleCm: 180,
-    poidsInitialKg: 62,
-    poidsActuelKg: 62,
-    poidsCibleKg: 72,
+    age: 0,
+    tailleCm: 0,
+    poidsInitialKg: 0,
+    poidsActuelKg: 0,
+    poidsCibleKg: 0,
     niveauActivite: 'modere',
     morphologie: 'ectomorphe',
     objectif: 'prise_de_masse',
     dateDebutISO: todayISO,
     ajustementCaloriqueActif: 0,
   };
+}
+
+export function isProfileComplete(profile: ProfilUtilisateur | null): boolean {
+  if (!profile) return false;
+  return (
+    profile.age >= 14 &&
+    profile.tailleCm >= 120 &&
+    profile.poidsActuelKg >= 30 &&
+    profile.poidsCibleKg >= 30
+  );
 }
 
 export function hasPersonalizedName(profile: ProfilUtilisateur | null): boolean {
@@ -598,15 +608,23 @@ class StorageService {
   async clearAllData(): Promise<void> {
     await db.transaction(
       'rw',
-      db.profile,
-      db.weighIns,
-      db.workouts,
-      db.plannedSessions,
+      [
+        db.profile,
+        db.weighIns,
+        db.workouts,
+        db.plannedSessions,
+        db.measurements,
+        db.progressPhotos,
+        db.cardioSessions,
+      ],
       async () => {
         await db.profile.clear();
         await db.weighIns.clear();
         await db.workouts.clear();
         await db.plannedSessions.clear();
+        await db.measurements.clear();
+        await db.progressPhotos.clear();
+        await db.cardioSessions.clear();
       }
     );
   }

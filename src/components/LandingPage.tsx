@@ -436,7 +436,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <div className="repzy-card p-5 space-y-4 shadow-xl/10">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                        Aperçu Live · {userName}
+                        Exemple d’aperçu · Ectomorphe
                       </span>
                       <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-bold tabular-nums">
                         +440 kcal/j

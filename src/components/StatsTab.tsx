@@ -78,7 +78,9 @@ export const StatsTab: React.FC<StatsTabProps> = ({
   const [dateISO, setDateISO] = useState<string>(() =>
     new Date().toISOString().slice(0, 10)
   );
-  const [poidsKg, setPoidsKg] = useState<string>(String(profile.poidsActuelKg));
+  const [poidsKg, setPoidsKg] = useState<string>(
+    profile.poidsActuelKg > 0 ? String(profile.poidsActuelKg) : ''
+  );
   const [note, setNote] = useState<string>('');
   const [appliedToast, setAppliedToast] = useState(false);
   const [reportWeekStart, setReportWeekStart] = useState<string>(() =>
@@ -222,8 +224,13 @@ export const StatsTab: React.FC<StatsTabProps> = ({
             {weeklyReport.verdictTitre}
           </span>
           <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-            Discipline : <strong>{weeklyReport.disciplineRatePct}%</strong> ·{' '}
-            {weeklyReport.tempsTotalSalleMinutes} min en salle
+            Discipline :{' '}
+            <strong>
+              {weeklyReport.plannedRepsTotal > 0
+                ? `${weeklyReport.disciplineRatePct}%`
+                : '—'}
+            </strong>{' '}
+            · {weeklyReport.tempsTotalSalleMinutes} min en salle
           </span>
         </div>
 
@@ -404,6 +411,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
               min={30}
               max={250}
               required
+              placeholder="ex. 65.0"
               value={poidsKg}
               onChange={(e) => setPoidsKg(e.target.value)}
               className="repzy-input tabular-nums"
@@ -485,9 +493,10 @@ export const StatsTab: React.FC<StatsTabProps> = ({
             </svg>
           </div>
         ) : (
-          <p className="text-xs text-[var(--text-secondary)] py-6 text-center">
-            Enregistrez au moins 2 pesées pour afficher la courbe d’évolution.
-          </p>
+          <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] text-center">
+            Aucune courbe pour le moment — enregistre au moins 2 pesées pour
+            visualiser ta progression réelle.
+          </div>
         )}
 
         {/* Historique des pesées */}
@@ -618,10 +627,10 @@ export const StatsTab: React.FC<StatsTabProps> = ({
         </div>
 
         {workouts.length === 0 ? (
-          <p className="text-xs text-[var(--text-secondary)] py-4 text-center">
-            Aucune séance enregistrée pour le moment. Lancez votre première
-            séance dans l’onglet « Séance Live ».
-          </p>
+          <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] text-center">
+            Aucune séance enregistrée pour le moment — lance ta première séance
+            dans l’onglet « Séance » pour démarrer ton suivi.
+          </div>
         ) : (
           <div className="space-y-2.5">
             {workouts.map((workout) => (

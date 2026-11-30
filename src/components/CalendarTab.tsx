@@ -204,7 +204,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               {weeklyReport.cardioTotalKm > 0
                 ? ` · ${weeklyReport.cardioTotalKm.toFixed(1)} km cardio`
                 : ''}{' '}
-              · {weeklyReport.disciplineRatePct}% discipline
+              · Discipline{' '}
+              {weeklyReport.plannedRepsTotal > 0
+                ? `${weeklyReport.disciplineRatePct}%`
+                : '—'}
             </span>
           </div>
 

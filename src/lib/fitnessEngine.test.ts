@@ -36,9 +36,11 @@ import {
   formatPaceMinPerKm,
   haversineDistanceKm,
 } from './cardioEngine';
-import type {
-  SeanceEnregistree,
-  SeancePlanifiee,
+import {
+  createDefaultProfile,
+  isProfileComplete,
+  type SeanceEnregistree,
+  type SeancePlanifiee,
 } from '../services/storageService';
 
 describe('REPZY — Moteur Physiologique & Morphologique (fitnessEngine)', () => {
@@ -936,6 +938,43 @@ describe('REPZY — Moteur Cardio GPS (Haversine, Filtrage, Allure & MET)', () =
 
     // Vélo 22 km/h (MET 8.0), 70 kg, 30 min (0.5 h) = Math.round(8.0 * 70 * 0.5) = 280 kcal
     expect(calculateCardioCalories('velo_exterieur', 70, 1800, 22)).toBe(280);
+  });
+
+  it('Scénario 24 : État vierge (Clean Slate) — historique vide retourne strictement 0 partout', () => {
+    const emptyProfile = createDefaultProfile();
+    expect(isProfileComplete(emptyProfile)).toBe(false);
+    expect(emptyProfile.age).toBe(0);
+    expect(emptyProfile.tailleCm).toBe(0);
+    expect(emptyProfile.poidsActuelKg).toBe(0);
+
+    const emptyReport = analyzeWeeklyReport({
+      weekStartISO: '2026-03-09',
+      profile: emptyProfile,
+      plannedSessions: [],
+      workouts: [],
+      weighIns: [],
+      cardioSessions: [],
+    });
+
+    expect(emptyReport.seancesRealisees).toBe(0);
+    expect(emptyReport.volumeTotalKg).toBe(0);
+    expect(emptyReport.cardioTotalKm).toBe(0);
+    expect(emptyReport.cardioCaloriesKcal).toBe(0);
+    expect(emptyReport.plannedRepsTotal).toBe(0);
+    expect(emptyReport.disciplineRatePct).toBe(0);
+
+    const emptyBadges = computeStreaksAndBadges({
+      profile: emptyProfile,
+      workouts: [],
+      plannedSessions: [],
+      weighIns: [],
+      referenceDateISO: '2026-03-10',
+    });
+
+    expect(emptyBadges.currentStreakWeeks).toBe(0);
+    expect(emptyBadges.bestStreakWeeks).toBe(0);
+    expect(emptyBadges.unlockedCount).toBe(0);
+    expect(emptyBadges.badges.every((b) => !b.debloque)).toBe(true);
   });
 });
 
