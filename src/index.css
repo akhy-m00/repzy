@@ -1,0 +1,380 @@
+@import "tailwindcss";
+
+/* ============================================================================
+ * REPZY Design System — Dark by default, instant light mode toggle
+ * Follows modern-web-guidance `dark-mode-toggle`, `validate-input-after-interaction`,
+ * and `motion` (compositor-only, respects prefers-reduced-motion).
+ * ============================================================================ */
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Semantic tokens resolved via light-dark() */
+  --bg-main: light-dark(#ffffff, #141414);
+  --bg-card: light-dark(#f5f5f5, #1e1e1e);
+  --bg-elevated: light-dark(#ececee, #262626);
+  --nav-bg: light-dark(rgba(255, 255, 255, 0.95), rgba(20, 20, 20, 0.95));
+  --border-subtle: light-dark(#e4e4e7, #2a2a2a);
+  --grid-line: light-dark(rgba(20, 20, 20, 0.045), rgba(255, 255, 255, 0.035));
+  --text-primary: light-dark(#141414, #ffffff);
+  --text-secondary: light-dark(#52525b, #a1a1aa);
+  --text-muted: light-dark(#71717a, #71717a);
+  --accent: light-dark(#16a34a, #4ee388);
+  --logo-symbol: light-dark(#22c55e, #4ee388);
+  --accent-soft: light-dark(rgba(22, 163, 74, 0.12), rgba(78, 227, 136, 0.14));
+  --accent-fg: light-dark(#ffffff, #0a1f12);
+  --svg-body-stroke: light-dark(#1f2937, #e5e7eb);
+  --svg-equip-stroke: light-dark(#52525b, #9ca3af);
+  --danger: light-dark(#dc2626, #f87171);
+  --warning: light-dark(#d97706, #fbbf24);
+}
+
+/* Fallback for older engines without light-dark() */
+@supports not (color: light-dark(white, black)) {
+  :root[data-theme="dark"] {
+    --bg-main: #141414;
+    --bg-card: #1e1e1e;
+    --bg-elevated: #262626;
+    --nav-bg: rgba(20, 20, 20, 0.95);
+    --border-subtle: #2a2a2a;
+    --grid-line: rgba(255, 255, 255, 0.035);
+    --text-primary: #ffffff;
+    --text-secondary: #a1a1aa;
+    --text-muted: #71717a;
+    --accent: #4ee388;
+    --logo-symbol: #4ee388;
+    --accent-soft: rgba(78, 227, 136, 0.14);
+    --accent-fg: #0a1f12;
+    --svg-body-stroke: #e5e7eb;
+    --svg-equip-stroke: #9ca3af;
+    --danger: #f87171;
+    --warning: #fbbf24;
+  }
+
+  :root[data-theme="light"] {
+    --bg-main: #ffffff;
+    --bg-card: #f5f5f5;
+    --bg-elevated: #ececee;
+    --nav-bg: rgba(255, 255, 255, 0.95);
+    --border-subtle: #e4e4e7;
+    --grid-line: rgba(20, 20, 20, 0.045);
+    --text-primary: #141414;
+    --text-secondary: #52525b;
+    --text-muted: #71717a;
+    --accent: #16a34a;
+    --logo-symbol: #22c55e;
+    --accent-soft: rgba(22, 163, 74, 0.12);
+    --accent-fg: #ffffff;
+    --svg-body-stroke: #1f2937;
+    --svg-equip-stroke: #52525b;
+    --danger: #dc2626;
+    --warning: #d97706;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Strict mobile viewport lock: zero horizontal overflow, dynamic viewport height */
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  min-height: 100dvh;
+}
+
+html,
+body {
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  font-family:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural grid background for Hero & Landing */
+.repzy-arch-grid {
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+/* Soft mint halo behind the brand emblem */
+.repzy-hero-halo {
+  background: radial-gradient(
+    circle,
+    rgba(78, 227, 136, 0.16) 0%,
+    rgba(78, 227, 136, 0.04) 45%,
+    transparent 72%
+  );
+}
+
+/* Form inputs: 16px minimum (1rem) to prevent iOS auto-zoom on focus */
+.repzy-input {
+  background-color: var(--bg-main);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  font-size: 1rem;
+  line-height: 1.4;
+  min-height: 2.75rem;
+  width: 100%;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.repzy-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.repzy-input:user-invalid {
+  border-color: var(--danger);
+}
+
+.repzy-input + .field-error {
+  display: none;
+  color: var(--danger);
+  font-size: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+.repzy-input:user-invalid + .field-error {
+  display: block;
+}
+
+.repzy-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 1rem;
+}
+
+.repzy-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 700;
+  border-radius: 0.875rem;
+  min-height: 2.75rem;
+  transition: transform 100ms ease, opacity 150ms ease;
+}
+
+.repzy-btn-primary:active {
+  transform: scale(0.98);
+}
+
+.repzy-btn-secondary {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  font-weight: 600;
+  border-radius: 0.875rem;
+  min-height: 2.75rem;
+  transition: transform 100ms ease, border-color 150ms ease;
+}
+
+.repzy-btn-secondary:active {
+  transform: scale(0.98);
+}
+
+/* ============================================================================
+ * Smooth, compositor-friendly motion (respects prefers-reduced-motion)
+ * ============================================================================ */
+
+@keyframes repzy-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes repzy-tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.repzy-view-enter {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: repzy-fade-up 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+.repzy-tab-enter {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: repzy-tab-enter 200ms ease-out both;
+  }
+}
+
+.repzy-stagger-1 {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: repzy-fade-up 380ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+  }
+}
+.repzy-stagger-2 {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: repzy-fade-up 380ms cubic-bezier(0.22, 1, 0.36, 1) 110ms both;
+  }
+}
+.repzy-stagger-3 {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: repzy-fade-up 380ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+  }
+}
+
+/* Scroll-triggered reveal: defaults to visible under reduced motion */
+.reveal-on-scroll {
+  opacity: 1;
+  transform: none;
+
+  @media (prefers-reduced-motion: no-preference) {
+    opacity: 0;
+    transform: translateY(20px);
+    transition:
+      opacity 550ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 550ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+.reveal-on-scroll[data-visible="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.repzy-card-hover {
+  transition:
+    border-color 200ms ease,
+    background-color 200ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .repzy-card-hover:hover {
+    transform: translateY(-3px);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+  }
+}
+
+.repzy-tab-panel {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: repzy-fade-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+/* ============================================================================
+ * Exercise SVG Demo Animations (2.8s loop, pauseable via data-phase)
+ * ============================================================================ */
+
+@keyframes ex-push-up {
+  0%, 100% { transform: translateY(0px); }
+  45%, 55% { transform: translateY(-20px); }
+}
+
+@keyframes ex-squat-drop {
+  0%, 100% { transform: translateY(0px); }
+  45%, 55% { transform: translateY(22px); }
+}
+
+@keyframes ex-pull-row {
+  0%, 100% { transform: translateY(0px); }
+  45%, 55% { transform: translateY(-18px); }
+}
+
+@keyframes ex-hinge-tilt {
+  0%, 100% { transform: rotate(0deg); }
+  45%, 55% { transform: rotate(34deg); }
+}
+
+@keyframes ex-press-up {
+  0%, 100% { transform: translateY(0px); }
+  45%, 55% { transform: translateY(-22px); }
+}
+
+@keyframes ex-curl-arm {
+  0%, 100% { transform: rotate(0deg); }
+  45%, 55% { transform: rotate(-68deg); }
+}
+
+@keyframes ex-core-pulse {
+  0%, 100% { transform: translateY(0px); }
+  45%, 55% { transform: translateY(-8px); }
+}
+
+@keyframes ex-muscle-glow {
+  0%, 100% { opacity: 0.25; }
+  45%, 55% { opacity: 0.95; }
+}
+
+@keyframes ex-arrow-bob {
+  0%, 100% { opacity: 0.35; transform: translateY(3px); }
+  45%, 55% { opacity: 1; transform: translateY(-3px); }
+}
+
+.ex-anim-push { animation: ex-push-up 2.8s ease-in-out infinite; }
+.ex-anim-squat { animation: ex-squat-drop 2.8s ease-in-out infinite; }
+.ex-anim-pull { animation: ex-pull-row 2.8s ease-in-out infinite; }
+.ex-anim-hinge { animation: ex-hinge-tilt 2.8s ease-in-out infinite; }
+.ex-anim-press { animation: ex-press-up 2.8s ease-in-out infinite; }
+.ex-anim-curl { animation: ex-curl-arm 2.8s ease-in-out infinite; }
+.ex-anim-core { animation: ex-core-pulse 2.8s ease-in-out infinite; }
+.ex-muscle-pulse { animation: ex-muscle-glow 2.8s ease-in-out infinite; }
+.ex-arrow-pulse { animation: ex-arrow-bob 2.8s ease-in-out infinite; }
+
+/* Arrêt sur image : Étape 1 (Départ) */
+[data-ex-mode="start"] .ex-anim-push,
+[data-ex-mode="start"] .ex-anim-squat,
+[data-ex-mode="start"] .ex-anim-pull,
+[data-ex-mode="start"] .ex-anim-hinge,
+[data-ex-mode="start"] .ex-anim-press,
+[data-ex-mode="start"] .ex-anim-curl,
+[data-ex-mode="start"] .ex-anim-core,
+[data-ex-mode="start"] .ex-muscle-pulse,
+[data-ex-mode="start"] .ex-arrow-pulse {
+  animation: none !important;
+  transform: none !important;
+}
+[data-ex-mode="start"] .ex-muscle-pulse {
+  opacity: 0.3 !important;
+}
+
+/* Arrêt sur image : Étape 2 (Contraction / Effort) */
+[data-ex-mode="effort"] .ex-anim-push { animation: none !important; transform: translateY(-20px) !important; }
+[data-ex-mode="effort"] .ex-anim-squat { animation: none !important; transform: translateY(22px) !important; }
+[data-ex-mode="effort"] .ex-anim-pull { animation: none !important; transform: translateY(-18px) !important; }
+[data-ex-mode="effort"] .ex-anim-hinge { animation: none !important; transform: rotate(34deg) !important; }
+[data-ex-mode="effort"] .ex-anim-press { animation: none !important; transform: translateY(-22px) !important; }
+[data-ex-mode="effort"] .ex-anim-curl { animation: none !important; transform: rotate(-68deg) !important; }
+[data-ex-mode="effort"] .ex-anim-core { animation: none !important; transform: translateY(-8px) !important; }
+[data-ex-mode="effort"] .ex-muscle-pulse { animation: none !important; opacity: 0.95 !important; }
+[data-ex-mode="effort"] .ex-arrow-pulse { animation: none !important; opacity: 1 !important; transform: translateY(-3px) !important; }

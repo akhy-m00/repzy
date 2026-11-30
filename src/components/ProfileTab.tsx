@@ -1,0 +1,591 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Check,
+  Database,
+  Download,
+  Dumbbell,
+  Flame,
+  RotateCcw,
+  Upload,
+} from 'lucide-react';
+import {
+  calculateNutritionPlan,
+  getTrainingRecommendations,
+  type Morphologie,
+  type NiveauActivite,
+  type ObjectifSportif,
+  type ProfilUtilisateur,
+  type Sexe,
+} from '../lib/fitnessEngine';
+import { TermHint } from './TermHint';
+import { MorphologyIllustration } from './BrandIllustrations';
+
+interface ProfileTabProps {
+  profile: ProfilUtilisateur;
+  onSaveProfile: (next: ProfilUtilisateur) => Promise<void>;
+  onExportJSON: () => Promise<void>;
+  onImportJSON: (file: File) => Promise<void>;
+}
+
+const MORPHOLOGIES: Array<{
+  value: Morphologie;
+  label: string;
+  facteur: string;
+  desc: string;
+}> = [
+  {
+    value: 'ectomorphe',
+    label: 'Ectomorphe',
+    facteur: '×1.08',
+    desc: 'Métabolisme rapide, ossature fine, NEAT élevé',
+  },
+  {
+    value: 'mesomorphe',
+    label: 'Mésomorphe',
+    facteur: '×1.00',
+    desc: 'Métabolisme équilibré, bonne réponse musculaire',
+  },
+  {
+    value: 'endomorphe',
+    label: 'Endomorphe',
+    facteur: '×0.93',
+    desc: 'Métabolisme économe, stockage énergétique facile',
+  },
+];
+
+const ACTIVITES: Array<{ value: NiveauActivite; label: string; coeff: string }> = [
+  { value: 'sedentaire', label: 'Sédentaire (bureau, peu de marche)', coeff: '×1.20' },
+  { value: 'leger', label: 'Léger (1–2 séances / semaine)', coeff: '×1.375' },
+  { value: 'modere', label: 'Modéré (3–5 séances / semaine)', coeff: '×1.55' },
+  { value: 'intense', label: 'Intense (6–7 séances / travail physique)', coeff: '×1.725' },
+];
+
+const OBJECTIFS: Array<{ value: ObjectifSportif; label: string }> = [
+  { value: 'prise_de_masse', label: 'Prise de masse' },
+  { value: 'perte_de_gras', label: 'Perte de gras' },
+  { value: 'maintien', label: 'Maintien' },
+  { value: 'force', label: 'Force' },
+];
+
+export const ProfileTab: React.FC<ProfileTabProps> = ({
+  profile,
+  onSaveProfile,
+  onExportJSON,
+  onImportJSON,
+}) => {
+  const [draft, setDraft] = useState<ProfilUtilisateur>(profile);
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  useEffect(() => {
+    setDraft(profile);
+  }, [profile]);
+
+  const plan = useMemo(() => calculateNutritionPlan(draft), [draft]);
+  const training = useMemo(
+    () => getTrainingRecommendations(draft.morphologie),
+    [draft.morphologie]
+  );
+
+  const handleChange = <K extends keyof ProfilUtilisateur>(
+    key: K,
+    value: ProfilUtilisateur[K]
+  ) => {
+    setDraft((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSaveProfile(draft);
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2200);
+  };
+
+  const handleResetAjustement = async () => {
+    const next = { ...draft, ajustementCaloriqueActif: 0 };
+    setDraft(next);
+    await onSaveProfile(next);
+  };
+
+  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await onImportJSON(file);
+    e.target.value = '';
+  };
+
+  const totalMacroKcal =
+    plan.macros.proteinesKcal +
+    plan.macros.lipidesKcal +
+    plan.macros.glucidesKcal;
+  const pctProt = Math.round((plan.macros.proteinesKcal / totalMacroKcal) * 100);
+  const pctLip = Math.round((plan.macros.lipidesKcal / totalMacroKcal) * 100);
+  const pctGluc = Math.max(0, 100 - pctProt - pctLip);
+
+  return (
+    <div className="space-y-5">
+      {/* Carte Résumé Physiologique en Temps Réel */}
+      <section className="repzy-card p-5 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
+              Cible Journalière Calculée
+            </p>
+            <div className="flex items-baseline gap-2 mt-1">
+              <span className="text-4xl font-extrabold tracking-tight tabular-nums text-[var(--accent)]">
+                {plan.macros.caloriesCibles}
+              </span>
+              <span className="text-sm font-semibold text-[var(--text-secondary)]">
+                kcal / jour
+              </span>
+            </div>
+          </div>
+          <div className="text-right text-xs space-y-1.5 tabular-nums">
+            <div className="px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] font-medium">
+              <TermHint term="BMR" showParenthesis={false} /> :{' '}
+              <span className="font-bold">{plan.bmr}</span> kcal
+            </div>
+            <div className="px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] font-medium">
+              <TermHint term="TDEE" showParenthesis={false} /> :{' '}
+              <span className="font-bold">{plan.tdeeAjuste}</span> kcal
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+          <TermHint term="BMR" />
+          <TermHint term="TDEE" />
+        </div>
+
+        {/* Alerte Garde-fou BMR */}
+        {plan.plancherBmrActif && (
+          <div className="flex items-start gap-2.5 p-3 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning)]/10 text-xs leading-relaxed">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--warning)] mt-0.5" />
+            <span>
+              <strong>Garde-fou BMR actif :</strong> vos calories ont été
+              plafonnées au minimum vital ({plan.bmr} kcal) pour protéger votre
+              métabolisme.
+            </span>
+          </div>
+        )}
+
+        {/* Indicateur d'ajustement dynamique actif */}
+        {(draft.ajustementCaloriqueActif ?? 0) !== 0 && (
+          <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--accent-soft)] text-xs">
+            <span>
+              Ajustement dynamique actif :{' '}
+              <strong className="tabular-nums">
+                {(draft.ajustementCaloriqueActif ?? 0) > 0 ? '+' : ''}
+                {draft.ajustementCaloriqueActif} kcal/j
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={handleResetAjustement}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-card)] text-[var(--text-primary)] font-semibold hover:opacity-80 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" /> Réinitialiser
+            </button>
+          </div>
+        )}
+
+        {/* Barre Macros */}
+        <div className="space-y-2">
+          <div className="text-xs">
+            <TermHint term="Macros" label="Macros" />
+          </div>
+          <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-[var(--bg-elevated)]">
+            <div
+              style={{ width: `${pctProt}%`, backgroundColor: 'var(--accent)' }}
+              title={`Protéines ${pctProt}%`}
+            />
+            <div
+              style={{ width: `${pctLip}%`, backgroundColor: '#F59E0B' }}
+              title={`Lipides ${pctLip}%`}
+            />
+            <div
+              style={{ width: `${pctGluc}%`, backgroundColor: '#38BDF8' }}
+              title={`Glucides ${pctGluc}%`}
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 pt-1">
+            <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
+              <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                />
+                Protéines
+              </div>
+              <p className="text-lg font-extrabold tabular-nums mt-0.5">
+                {plan.macros.proteinesG} g
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                {plan.macros.proteinesKcal} kcal ({pctProt}%)
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
+              <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: '#F59E0B' }}
+                />
+                Lipides
+              </div>
+              <p className="text-lg font-extrabold tabular-nums mt-0.5">
+                {plan.macros.lipidesG} g
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                {plan.macros.lipidesKcal} kcal ({pctLip}%)
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
+              <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: '#38BDF8' }}
+                />
+                Glucides
+              </div>
+              <p className="text-lg font-extrabold tabular-nums mt-0.5">
+                {plan.macros.glucidesG} g
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                {plan.macros.glucidesKcal} kcal ({pctGluc}%)
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Paramètres salle recommandés */}
+        <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+            <Dumbbell className="w-4 h-4 text-[var(--accent)]" />
+            <span>
+              Salle ({draft.morphologie}) :{' '}
+              <strong className="text-[var(--text-primary)]">
+                {training.repsMin}–{training.repsMax} reps
+              </strong>{' '}
+              · Repos{' '}
+              <strong className="text-[var(--text-primary)]">
+                {training.reposSecondes}s
+              </strong>
+            </span>
+          </div>
+          <span className="font-semibold text-[var(--accent)] hidden sm:inline">
+            {training.focus}
+          </span>
+        </div>
+      </section>
+
+      {/* Formulaire de Profil & Objectif */}
+      <form onSubmit={handleSubmit} className="repzy-card p-5 space-y-5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold flex items-center gap-2">
+            <Activity className="w-4 h-4 text-[var(--accent)]" />
+            Paramètres Physiologiques
+          </h2>
+          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+            Rythme : {plan.rythmeHebdoEffectifKg >= 0 ? '+' : ''}
+            {plan.rythmeHebdoEffectifKg} kg/sem
+          </span>
+        </div>
+
+        {/* Identité & Sexe */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label
+              htmlFor="repzy-nom"
+              className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+            >
+              Prénom / Pseudo
+            </label>
+            <input
+              id="repzy-nom"
+              type="text"
+              required
+              minLength={2}
+              value={draft.nom}
+              onChange={(e) => handleChange('nom', e.target.value)}
+              className="repzy-input"
+            />
+            <span className="field-error">Veuillez saisir au moins 2 caractères.</span>
+          </div>
+
+          <div>
+            <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+              Sexe biologique (Mifflin-St Jeor)
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              {(['homme', 'femme'] as Sexe[]).map((sexe) => (
+                <button
+                  key={sexe}
+                  type="button"
+                  onClick={() => handleChange('sexe', sexe)}
+                  className={`py-2.5 rounded-xl text-sm font-semibold border transition cursor-pointer ${
+                    draft.sexe === sexe
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-main)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {sexe === 'homme' ? 'Homme' : 'Femme'}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Âge, Taille, Poids */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div>
+            <label
+              htmlFor="repzy-age"
+              className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+            >
+              Âge (ans)
+            </label>
+            <input
+              id="repzy-age"
+              type="number"
+              required
+              min={14}
+              max={95}
+              value={draft.age}
+              onChange={(e) => handleChange('age', Number(e.target.value))}
+              className="repzy-input tabular-nums"
+            />
+            <span className="field-error">Entre 14 et 95 ans.</span>
+          </div>
+
+          <div>
+            <label
+              htmlFor="repzy-taille"
+              className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+            >
+              Taille (cm)
+            </label>
+            <input
+              id="repzy-taille"
+              type="number"
+              required
+              min={120}
+              max={230}
+              value={draft.tailleCm}
+              onChange={(e) => handleChange('tailleCm', Number(e.target.value))}
+              className="repzy-input tabular-nums"
+            />
+            <span className="field-error">Entre 120 et 230 cm.</span>
+          </div>
+
+          <div>
+            <label
+              htmlFor="repzy-poids-actuel"
+              className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+            >
+              Poids actuel (kg)
+            </label>
+            <input
+              id="repzy-poids-actuel"
+              type="number"
+              step="0.1"
+              required
+              min={35}
+              max={220}
+              value={draft.poidsActuelKg}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                handleChange('poidsActuelKg', val);
+              }}
+              className="repzy-input tabular-nums"
+            />
+            <span className="field-error">Entre 35 et 220 kg.</span>
+          </div>
+
+          <div>
+            <label
+              htmlFor="repzy-poids-cible"
+              className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+            >
+              Poids cible (kg)
+            </label>
+            <input
+              id="repzy-poids-cible"
+              type="number"
+              step="0.1"
+              required
+              min={35}
+              max={220}
+              value={draft.poidsCibleKg}
+              onChange={(e) => handleChange('poidsCibleKg', Number(e.target.value))}
+              className="repzy-input tabular-nums"
+            />
+            <span className="field-error">Entre 35 et 220 kg.</span>
+          </div>
+        </div>
+
+        {/* Morphologie (Somatotype) */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="block text-xs font-semibold text-[var(--text-secondary)]">
+              Morphologie (Somatotype)
+            </span>
+            <TermHint
+              term={draft.morphologie}
+              label={`Comprendre : ${draft.morphologie}`}
+              showParenthesis={false}
+              className="text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {MORPHOLOGIES.map((m) => {
+              const active = draft.morphologie === m.value;
+              return (
+                <button
+                  key={m.value}
+                  type="button"
+                  onClick={() => handleChange('morphologie', m.value)}
+                  className={`p-3 rounded-xl text-left border transition cursor-pointer ${
+                    active
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-main)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <MorphologyIllustration morphologie={m.value} size="sm" />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className={`text-sm font-bold ${
+                            active
+                              ? 'text-[var(--accent)]'
+                              : 'text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {m.label}
+                        </span>
+                        <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-[var(--bg-elevated)]">
+                          {m.facteur}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
+                        {m.desc}
+                      </p>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Objectif Sportif */}
+        <div className="space-y-2">
+          <span className="block text-xs font-semibold text-[var(--text-secondary)]">
+            Objectif principal
+          </span>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {OBJECTIFS.map((obj) => {
+              const active = draft.objectif === obj.value;
+              return (
+                <button
+                  key={obj.value}
+                  type="button"
+                  onClick={() => handleChange('objectif', obj.value)}
+                  className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer ${
+                    active
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-main)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {obj.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Niveau d'activité */}
+        <div>
+          <label
+            htmlFor="repzy-activite"
+            className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+          >
+            Niveau d’activité physique
+          </label>
+          <select
+            id="repzy-activite"
+            value={draft.niveauActivite}
+            onChange={(e) =>
+              handleChange('niveauActivite', e.target.value as NiveauActivite)
+            }
+            className="repzy-input"
+          >
+            {ACTIVITES.map((a) => (
+              <option key={a.value} value={a.value}>
+                {a.label} ({a.coeff})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          type="submit"
+          className="repzy-btn-primary w-full py-3.5 text-sm flex items-center justify-center gap-2 cursor-pointer"
+        >
+          {savedNotice ? (
+            <>
+              <Check className="w-4 h-4" /> Profil enregistré localement
+            </>
+          ) : (
+            <>
+              <Flame className="w-4 h-4" /> Enregistrer & Recalculer mon plan
+            </>
+          )}
+        </button>
+      </form>
+
+      {/* Sauvegarde Locale & Export / Import JSON */}
+      <section className="repzy-card p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold flex items-center gap-2">
+            <Database className="w-4 h-4 text-[var(--accent)]" />
+            Données Local-First (IndexedDB)
+          </h3>
+          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
+            100 % Hors Ligne
+          </span>
+        </div>
+        <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+          Toutes vos données restent sur votre appareil. Exportez une sauvegarde
+          JSON à tout moment ou importez-la sur un autre téléphone.
+        </p>
+        <div className="grid grid-cols-2 gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={onExportJSON}
+            className="repzy-btn-secondary py-2.5 px-3 text-xs flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-[var(--accent)]" />
+            Exporter JSON
+          </button>
+
+          <label className="repzy-btn-secondary py-2.5 px-3 text-xs flex items-center justify-center gap-2 cursor-pointer">
+            <Upload className="w-4 h-4 text-[var(--accent)]" />
+            Importer JSON
+            <input
+              type="file"
+              accept="application/json,.json"
+              onChange={handleFileImport}
+              className="hidden"
+            />
+          </label>
+        </div>
+      </section>
+    </div>
+  );
+};
+

@@ -1,0 +1,620 @@
+/**
+ * REPZY — Moteur d'Analyse Hebdomadaire & Diagnostic Honnête
+ * ----------------------------------------------------------
+ * Module TypeScript pur, strictement typé et sans dépendance externe.
+ * Évalue objectivement la semaine écoulée (Lundi -> Dimanche) sur 4 axes :
+ *  1. Assiduité (séances réalisées vs planifiées, reports)
+ *  2. Discipline d'exécution (ratio Annoncé vs Réalisé en reps et charges)
+ *  3. Progression de performance (volume & 1RM vs semaine précédente)
+ *  4. Trajectoire corporelle (variation de poids vs rythme morphologique cible)
+ */
+
+import {
+  addDaysISO,
+  calculateNutritionPlan,
+  type EntreePesee,
+  type ProfilUtilisateur,
+} from './fitnessEngine';
+import type {
+  SeanceEnregistree,
+  SeancePlanifiee,
+  SerieDeclaree,
+} from '../services/storageService';
+
+export type VerdictHebdomadaire =
+  | 'sur_la_bonne_voie'
+  | 'progression_irreguliere'
+  | 'stagnation'
+  | 'regression';
+
+export interface DisciplineResult {
+  plannedRepsTotal: number;
+  completedRepsTotal: number;
+  plannedVolumeKg: number;
+  completedVolumeKg: number;
+  disciplineRatePct: number; // 0..100+ (arrondi à l'entier)
+  seriesCount: number;
+}
+
+export interface JourSemaineResume {
+  dateISO: string;
+  jourLabel: string; // Lundi..Dimanche
+  statut: 'terminee' | 'planifiee' | 'reportee' | 'repos';
+  horaireLabel: string; // ex. "18:30 - 19:22" ou "Prévue 18:30" ou "—"
+  dureeMinutes: number;
+  programmeNom: string;
+  exercicesResume: string;
+  exercicesLignes: string[];
+  annonceVsRealiseLabel: string;
+  disciplineRatePct: number | null;
+  volumeKg: number;
+  bodyweightReps: number;
+}
+
+export interface RapportHebdomadaire {
+  weekStartISO: string; // Lundi
+  weekEndISO: string; // Dimanche
+  seancesPlanifiees: number;
+  seancesRealisees: number;
+  seancesReportees: number;
+  assiduitePct: number;
+  tempsTotalSalleMinutes: number;
+  volumeTotalKg: number;
+  volumeSemainePrecedenteKg: number;
+  evolutionVolumePct: number | null;
+  totalBodyweightReps: number;
+  meilleur1RMSemaine: number;
+  meilleur1RMSemainePrecedente: number;
+  disciplineRatePct: number;
+  plannedRepsTotal: number;
+  completedRepsTotal: number;
+  poidsDebutSemaineKg: number | null;
+  poidsFinSemaineKg: number | null;
+  variationPoidsKg: number | null;
+  rythmeCibleKg: number;
+  verdict: VerdictHebdomadaire;
+  verdictTitre: string;
+  verdictResume: string;
+  pointsForts: string[];
+  pointsACorriger: string[];
+  jours: JourSemaineResume[];
+}
+
+export const JOURS_SEMAINE_FR = [
+  'Lundi',
+  'Mardi',
+  'Mercredi',
+  'Jeudi',
+  'Vendredi',
+  'Samedi',
+  'Dimanche',
+] as const;
+
+/**
+ * Retourne le lundi (YYYY-MM-DD) de la semaine contenant `dateISO`.
+ */
+export function getMondayISO(dateISO: string): string {
+  const [y, m, d] = dateISO.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const dayOfWeek = dt.getUTCDay(); // 0 = Dimanche, 1 = Lundi, ..., 6 = Samedi
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  dt.setUTCDate(dt.getUTCDate() + diffToMonday);
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function getWeekDatesISO(weekStartISO: string): string[] {
+  return Array.from({ length: 7 }, (_, i) => addDaysISO(weekStartISO, i));
+}
+
+function formatHourFromISO(iso?: string): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleTimeString('fr-FR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function roundToOneDecimal(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+/**
+ * Calcule le ratio de discipline "Annoncé vs Réalisé" sur une liste de séries.
+ * Gère aussi bien les exercices lestés (> 0 kg) que le poids du corps (0 kg).
+ */
+export function calculatePlannedVsCompleted(
+  series: Array<
+    Pick<
+      SerieDeclaree,
+      | 'plannedReps'
+      | 'plannedWeight'
+      | 'completedReps'
+      | 'completedWeight'
+      | 'repsPrevues'
+      | 'repsRealisees'
+      | 'chargeKg'
+      | 'validee'
+    >
+  >
+): DisciplineResult {
+  if (series.length === 0) {
+    return {
+      plannedRepsTotal: 0,
+      completedRepsTotal: 0,
+      plannedVolumeKg: 0,
+      completedVolumeKg: 0,
+      disciplineRatePct: 0,
+      seriesCount: 0,
+    };
+  }
+
+  let plannedRepsTotal = 0;
+  let completedRepsTotal = 0;
+  let plannedVolumeKg = 0;
+  let completedVolumeKg = 0;
+  let scoreSum = 0;
+
+  for (const s of series) {
+    const pReps = s.plannedReps ?? s.repsPrevues ?? 0;
+    const pWeight = s.plannedWeight ?? s.chargeKg ?? 0;
+    const cReps = s.validee ? (s.completedReps ?? s.repsRealisees ?? 0) : 0;
+    const cWeight = s.validee ? (s.completedWeight ?? s.chargeKg ?? 0) : 0;
+
+    plannedRepsTotal += pReps;
+    completedRepsTotal += cReps;
+    plannedVolumeKg += pReps * pWeight;
+    completedVolumeKg += cReps * cWeight;
+
+    // Score par série : combine respect des reps (et de la charge si exercice lesté)
+    const repsRatio = pReps > 0 ? Math.min(1.15, cReps / pReps) : 1;
+    const weightRatio =
+      pWeight > 0 ? Math.min(1.15, cWeight / pWeight) : 1;
+    scoreSum += pWeight > 0 ? repsRatio * 0.65 + weightRatio * 0.35 : repsRatio;
+  }
+
+  const disciplineRatePct = Math.round((scoreSum / series.length) * 100);
+
+  return {
+    plannedRepsTotal,
+    completedRepsTotal,
+    plannedVolumeKg: Math.round(plannedVolumeKg),
+    completedVolumeKg: Math.round(completedVolumeKg),
+    disciplineRatePct,
+    seriesCount: series.length,
+  };
+}
+
+export interface AnalyzeWeeklyReportInput {
+  weekStartISO: string; // Lundi YYYY-MM-DD
+  profile: ProfilUtilisateur;
+  plannedSessions: SeancePlanifiee[];
+  workouts: SeanceEnregistree[];
+  weighIns: EntreePesee[];
+}
+
+/**
+ * Génère le rapport hebdomadaire complet + diagnostic honnête sans langue de bois.
+ */
+export function analyzeWeeklyReport(
+  input: AnalyzeWeeklyReportInput
+): RapportHebdomadaire {
+  const weekStartISO = getMondayISO(input.weekStartISO);
+  const weekEndISO = addDaysISO(weekStartISO, 6);
+  const prevWeekStartISO = addDaysISO(weekStartISO, -7);
+  const prevWeekEndISO = addDaysISO(weekStartISO, -1);
+
+  const plan = calculateNutritionPlan(input.profile);
+  const rythmeCibleKg = plan.rythmeHebdoEffectifKg;
+
+  // Filtrage semaine courante et précédente
+  const weekPlanned = input.plannedSessions.filter(
+    (s) => s.dateISO >= weekStartISO && s.dateISO <= weekEndISO
+  );
+  const weekWorkouts = input.workouts.filter(
+    (w) => w.dateISO >= weekStartISO && w.dateISO <= weekEndISO
+  );
+  const prevWorkouts = input.workouts.filter(
+    (w) => w.dateISO >= prevWeekStartISO && w.dateISO <= prevWeekEndISO
+  );
+
+  // 1. Assiduité (hors séances purement marquées repos)
+  const activePlanned = weekPlanned.filter(
+    (s) => s.status === 'planifiee' || s.status === 'terminee'
+  );
+  const seancesReportees = weekPlanned.filter(
+    (s) => s.status === 'reportee'
+  ).length;
+  const seancesPlanifiees = activePlanned.length;
+  const seancesRealisees = weekWorkouts.length;
+  const assiduitePct =
+    seancesPlanifiees > 0
+      ? Math.min(100, Math.round((seancesRealisees / seancesPlanifiees) * 100))
+      : seancesRealisees > 0
+        ? 100
+        : 0;
+
+  // 2. Discipline Annoncé vs Réalisé
+  const allWeekSeries = weekWorkouts.flatMap((w) =>
+    w.exercices.flatMap((ex) => ex.series)
+  );
+  const discipline = calculatePlannedVsCompleted(allWeekSeries);
+
+  // 3. Volume, durée & 1RM vs semaine précédente
+  const tempsTotalSalleMinutes = weekWorkouts.reduce(
+    (sum, w) => sum + w.dureeMinutes,
+    0
+  );
+  const volumeTotalKg = Math.round(
+    weekWorkouts.reduce((sum, w) => sum + w.volumeTotalKg, 0)
+  );
+  const totalBodyweightReps = weekWorkouts.reduce(
+    (sum, w) => sum + (w.totalBodyweightReps ?? 0),
+    0
+  );
+  const volumeSemainePrecedenteKg = Math.round(
+    prevWorkouts.reduce((sum, w) => sum + w.volumeTotalKg, 0)
+  );
+
+  const evolutionVolumePct =
+    volumeSemainePrecedenteKg > 0
+      ? Math.round(
+          ((volumeTotalKg - volumeSemainePrecedenteKg) /
+            volumeSemainePrecedenteKg) *
+            100
+        )
+      : null;
+
+  const getMax1RM = (list: SeanceEnregistree[]) =>
+    list.reduce(
+      (max, w) =>
+        Math.max(
+          max,
+          ...w.exercices.map((ex) => ex.meilleur1RM),
+          0
+        ),
+      0
+    );
+
+  const meilleur1RMSemaine = getMax1RM(weekWorkouts);
+  const meilleur1RMSemainePrecedente = getMax1RM(prevWorkouts);
+
+  // 4. Trajectoire corporelle (pesées de la semaine ou dernière pesée avant la semaine -> dernière de la semaine)
+  const sortedWeighIns = [...input.weighIns].sort((a, b) =>
+    a.dateISO.localeCompare(b.dateISO)
+  );
+  const weekWeighIns = sortedWeighIns.filter(
+    (p) => p.dateISO >= weekStartISO && p.dateISO <= weekEndISO
+  );
+  const beforeWeekWeighIns = sortedWeighIns.filter(
+    (p) => p.dateISO < weekStartISO
+  );
+
+  let poidsDebutSemaineKg: number | null = null;
+  let poidsFinSemaineKg: number | null = null;
+  let variationPoidsKg: number | null = null;
+
+  if (weekWeighIns.length >= 2) {
+    poidsDebutSemaineKg = weekWeighIns[0].poidsKg;
+    poidsFinSemaineKg = weekWeighIns[weekWeighIns.length - 1].poidsKg;
+    variationPoidsKg = roundToOneDecimal(poidsFinSemaineKg - poidsDebutSemaineKg);
+  } else if (weekWeighIns.length === 1 && beforeWeekWeighIns.length >= 1) {
+    poidsDebutSemaineKg = beforeWeekWeighIns[beforeWeekWeighIns.length - 1].poidsKg;
+    poidsFinSemaineKg = weekWeighIns[0].poidsKg;
+    variationPoidsKg = roundToOneDecimal(poidsFinSemaineKg - poidsDebutSemaineKg);
+  } else if (weekWeighIns.length === 1) {
+    poidsDebutSemaineKg = weekWeighIns[0].poidsKg;
+    poidsFinSemaineKg = weekWeighIns[0].poidsKg;
+  }
+
+  // Construction du détail jour par jour (Lundi -> Dimanche)
+  const weekDates = getWeekDatesISO(weekStartISO);
+  const jours: JourSemaineResume[] = weekDates.map((dateISO, idx) => {
+    const dayWorkouts = weekWorkouts.filter((w) => w.dateISO === dateISO);
+    const dayPlanned = weekPlanned.filter((s) => s.dateISO === dateISO);
+
+    if (dayWorkouts.length > 0) {
+      const w = dayWorkouts[0];
+      const startH = formatHourFromISO(w.startedAt);
+      const endH = formatHourFromISO(w.endedAt ?? w.horodatageISO);
+      const horaireLabel =
+        startH && endH ? `${startH} – ${endH}` : endH ? `Fin ${endH}` : 'Réalisée';
+      const daySeries = dayWorkouts.flatMap((dw) =>
+        dw.exercices.flatMap((ex) => ex.series)
+      );
+      const dayDisc = calculatePlannedVsCompleted(daySeries);
+      const exNames = dayWorkouts
+        .flatMap((dw) => dw.exercices.map((ex) => ex.nom))
+        .slice(0, 3)
+        .join(', ');
+
+      const exercicesLignes = dayWorkouts.flatMap((dw) =>
+        dw.exercices.map((ex) => {
+          const validCount = ex.series.filter((s) => s.validee).length;
+          const maxWeight = ex.series.reduce(
+            (m, s) => Math.max(m, s.completedWeight ?? s.chargeKg ?? 0),
+            0
+          );
+          const detail =
+            maxWeight > 0
+              ? `${validCount}/${ex.series.length} ser. @ ${maxWeight} kg`
+              : `${validCount}/${ex.series.length} ser. (PDC)`;
+          return `${ex.nom} (${detail})`;
+        })
+      );
+
+      return {
+        dateISO,
+        jourLabel: JOURS_SEMAINE_FR[idx],
+        statut: 'terminee',
+        horaireLabel,
+        dureeMinutes: dayWorkouts.reduce((acc, dw) => acc + dw.dureeMinutes, 0),
+        programmeNom: w.programmeNom,
+        exercicesResume: exNames || w.programmeNom,
+        exercicesLignes:
+          exercicesLignes.length > 0 ? exercicesLignes : [w.programmeNom],
+        annonceVsRealiseLabel: `${dayDisc.completedRepsTotal}/${dayDisc.plannedRepsTotal} reps (${dayDisc.disciplineRatePct}%)`,
+        disciplineRatePct: dayDisc.disciplineRatePct,
+        volumeKg: Math.round(
+          dayWorkouts.reduce((acc, dw) => acc + dw.volumeTotalKg, 0)
+        ),
+        bodyweightReps: dayWorkouts.reduce(
+          (acc, dw) => acc + (dw.totalBodyweightReps ?? 0),
+          0
+        ),
+      };
+    }
+
+    const planned = dayPlanned.find((s) => s.status === 'planifiee');
+    if (planned) {
+      const noteLine = planned.rescheduledFromISO
+        ? `Reportée du ${planned.rescheduledFromISO}`
+        : 'En attente d’exécution';
+      return {
+        dateISO,
+        jourLabel: JOURS_SEMAINE_FR[idx],
+        statut: 'planifiee',
+        horaireLabel: `Prévue ${planned.plannedTime}`,
+        dureeMinutes: 0,
+        programmeNom: planned.programmeNom,
+        exercicesResume: noteLine,
+        exercicesLignes: [planned.programmeNom, noteLine],
+        annonceVsRealiseLabel: 'Non réalisée',
+        disciplineRatePct: null,
+        volumeKg: 0,
+        bodyweightReps: 0,
+      };
+    }
+
+    const postponed = dayPlanned.find((s) => s.status === 'reportee');
+    if (postponed) {
+      return {
+        dateISO,
+        jourLabel: JOURS_SEMAINE_FR[idx],
+        statut: 'reportee',
+        horaireLabel: `Reportée${postponed.rescheduledToISO ? ` (${postponed.rescheduledToISO.slice(5)})` : ''}`,
+        dureeMinutes: 0,
+        programmeNom: postponed.programmeNom,
+        exercicesResume: 'Séance décalée',
+        exercicesLignes: [postponed.programmeNom, 'Séance décalée'],
+        annonceVsRealiseLabel: 'Reportée',
+        disciplineRatePct: null,
+        volumeKg: 0,
+        bodyweightReps: 0,
+      };
+    }
+
+    return {
+      dateISO,
+      jourLabel: JOURS_SEMAINE_FR[idx],
+      statut: 'repos',
+      horaireLabel: '—',
+      dureeMinutes: 0,
+      programmeNom: 'Repos',
+      exercicesResume: 'Récupération',
+      exercicesLignes: ['Récupération active / Repos'],
+      annonceVsRealiseLabel: '—',
+      disciplineRatePct: null,
+      volumeKg: 0,
+      bodyweightReps: 0,
+    };
+  });
+
+  // ==========================================================================
+  // VERDICT HONNÊTE & DIRECT (4 NIVEAUX)
+  // ==========================================================================
+  const pointsForts: string[] = [];
+  const pointsACorriger: string[] = [];
+
+  // Évaluation poids vs objectif
+  let poidsEnRegression = false;
+  let poidsEnStagnation = false;
+  let poidsEnBonneVoie = false;
+
+  if (variationPoidsKg !== null && Math.abs(rythmeCibleKg) >= 0.1) {
+    const memeDirection =
+      (rythmeCibleKg > 0 && variationPoidsKg > 0.05) ||
+      (rythmeCibleKg < 0 && variationPoidsKg < -0.05);
+    const directionOpposee =
+      (rythmeCibleKg > 0 && variationPoidsKg <= -0.2) ||
+      (rythmeCibleKg < 0 && variationPoidsKg >= 0.2);
+
+    if (directionOpposee) {
+      poidsEnRegression = true;
+      pointsACorriger.push(
+        `Éloignement de l’objectif poids : ${variationPoidsKg > 0 ? '+' : ''}${variationPoidsKg} kg cette semaine alors que ton profil ${input.profile.morphologie} vise ${rythmeCibleKg > 0 ? '+' : ''}${rythmeCibleKg} kg/sem.`
+      );
+    } else if (memeDirection) {
+      poidsEnBonneVoie = true;
+      pointsForts.push(
+        `Trajectoire poids cohérente (${variationPoidsKg > 0 ? '+' : ''}${variationPoidsKg} kg vs ${rythmeCibleKg > 0 ? '+' : ''}${rythmeCibleKg} kg/sem visés).`
+      );
+    } else {
+      poidsEnStagnation = true;
+      pointsACorriger.push(
+        `Stagnation pondérale (${variationPoidsKg > 0 ? '+' : ''}${variationPoidsKg} kg) : ton apport calorique actuel ne crée pas encore le levier attendu.`
+      );
+    }
+  }
+
+  // Évaluation assiduité
+  if (seancesRealisees === 0) {
+    pointsACorriger.push(
+      seancesPlanifiees > 0
+        ? `0 séance réalisée sur ${seancesPlanifiees} planifiée(s). Planifie un créneau non négociable dès lundi.`
+        : 'Aucune séance enregistrée cette semaine. Programme au moins 2 à 3 créneaux fixes dès lundi.'
+    );
+  } else if (assiduitePct >= 85) {
+    pointsForts.push(
+      `Excellente assiduité : ${seancesRealisees} séance(s) bouclée(s) (${tempsTotalSalleMinutes} min cumulées à la salle).`
+    );
+  } else {
+    pointsACorriger.push(
+      `Assiduité insuffisante : seulement ${seancesRealisees}/${seancesPlanifiees} séances tenues (${assiduitePct}%).`
+    );
+  }
+
+  if (seancesReportees >= 2) {
+    pointsACorriger.push(
+      `${seancesReportees} séances reportées cette semaine : revois tes créneaux horaires pour qu’ils collent à ton vrai emploi du temps.`
+    );
+  }
+
+  // Évaluation discipline Annoncé vs Réalisé
+  if (discipline.seriesCount > 0) {
+    if (discipline.disciplineRatePct >= 90) {
+      pointsForts.push(
+        `Discipline solide : ${discipline.disciplineRatePct}% des répétitions et charges annoncées ont été tenues (${discipline.completedRepsTotal}/${discipline.plannedRepsTotal} reps).`
+      );
+    } else if (discipline.disciplineRatePct >= 75) {
+      pointsACorriger.push(
+        `Engagement partiellement tenu (${discipline.disciplineRatePct}%) : ajuste légèrement tes annonces ou sécurise tes temps de repos.`
+      );
+    } else {
+      pointsACorriger.push(
+        `Écart important entre l’annoncé et le réalisé (${discipline.disciplineRatePct}%, ${discipline.completedRepsTotal}/${discipline.plannedRepsTotal} reps) : tu surestimes tes charges ou lâches trop tôt sous fatigue.`
+      );
+    }
+  }
+
+  // Évaluation progression volume & 1RM
+  const volumeEnBaisse = evolutionVolumePct !== null && evolutionVolumePct <= -15;
+  const volumeEnStagnation =
+    evolutionVolumePct !== null &&
+    evolutionVolumePct > -5 &&
+    evolutionVolumePct <= 2 &&
+    meilleur1RMSemaine <= meilleur1RMSemainePrecedente;
+  const volumeEnHausse =
+    (evolutionVolumePct !== null && evolutionVolumePct > 2) ||
+    (meilleur1RMSemainePrecedente > 0 &&
+      meilleur1RMSemaine > meilleur1RMSemainePrecedente);
+
+  if (volumeEnHausse) {
+    pointsForts.push(
+      evolutionVolumePct !== null && evolutionVolumePct > 0
+        ? `Progression chiffrée du volume (+${evolutionVolumePct}% vs semaine précédente, ${volumeTotalKg} kg soulevés).`
+        : `Progression sur ton meilleur 1RM estimé (${meilleur1RMSemaine} kg vs ${meilleur1RMSemainePrecedente} kg).`
+    );
+  } else if (volumeEnBaisse) {
+    pointsACorriger.push(
+      `Chute nette du volume d’entraînement (${evolutionVolumePct}% vs la semaine précédente : ${volumeTotalKg} kg contre ${volumeSemainePrecedenteKg} kg).`
+    );
+  } else if (volumeEnStagnation && seancesRealisees > 0) {
+    pointsACorriger.push(
+      `Aucune progression de charge ni de 1RM par rapport à la semaine dernière (${volumeTotalKg} kg, 1RM max ${meilleur1RMSemaine} kg).`
+    );
+  }
+
+  // Classification stricte en 4 niveaux
+  let verdict: VerdictHebdomadaire;
+  let verdictTitre: string;
+  let verdictResume: string;
+
+  const isRegression =
+    seancesRealisees === 0 ||
+    (seancesPlanifiees > 0 && assiduitePct < 50) ||
+    volumeEnBaisse ||
+    (poidsEnRegression && discipline.disciplineRatePct < 80);
+
+  const isStagnation =
+    !isRegression &&
+    ((volumeEnStagnation && !poidsEnBonneVoie) ||
+      (poidsEnStagnation && !volumeEnHausse && seancesRealisees > 0));
+
+  const isIrregular =
+    !isRegression &&
+    !isStagnation &&
+    (discipline.disciplineRatePct < 85 ||
+      seancesReportees >= 2 ||
+      (seancesPlanifiees > 0 && assiduitePct < 85) ||
+      poidsEnRegression);
+
+  const prenom =
+    input.profile.nom?.trim() && input.profile.nom.trim() !== 'Athlète REPZY'
+      ? input.profile.nom.trim()
+      : null;
+  const appel = prenom ? `, ${prenom}` : '';
+
+  if (isRegression) {
+    verdict = 'regression';
+    verdictTitre = 'Régression / Relâchement';
+    verdictResume = `Soyons directs${appel} : la dynamique recule cette semaine. Sans retour immédiat à la régularité dès lundi, tu perds le bénéfice des semaines précédentes.`;
+  } else if (isStagnation) {
+    verdict = 'stagnation';
+    verdictTitre = 'Stagnation';
+    verdictResume = `Tu maintiens tes acquis${appel}, sans créer de nouveau stimulus. Il faut soit appliquer la surcharge progressive (+2.5 / +5 kg), soit recalibrer tes calories de ±150 kcal.`;
+  } else if (isIrregular) {
+    verdict = 'progression_irreguliere';
+    verdictTitre = 'Progression irrégulière';
+    verdictResume = `Tu avances${appel}, mais des reports ou des séries annoncées non tenues freinent tes résultats. Verrouille tes créneaux horaires et tiens tes engagements avant chaque série.`;
+  } else {
+    verdict = 'sur_la_bonne_voie';
+    verdictTitre = 'Sur la bonne voie';
+    verdictResume = `Semaine propre et disciplinée${appel} : tes séances sont tenues, tes engagements respectés et ta progression suit ta trajectoire morphologique.`;
+  }
+
+  if (pointsForts.length === 0) {
+    pointsForts.push(
+      'Tu prends le temps d’analyser objectivement ta semaine : c’est la première étape pour repartir proprement.'
+    );
+  }
+  if (pointsACorriger.length === 0) {
+    pointsACorriger.push(
+      'Continue sur cette cadence et valide la surcharge progressive dès que toutes tes séries passent proprement.'
+    );
+  }
+
+  return {
+    weekStartISO,
+    weekEndISO,
+    seancesPlanifiees,
+    seancesRealisees,
+    seancesReportees,
+    assiduitePct,
+    tempsTotalSalleMinutes,
+    volumeTotalKg,
+    volumeSemainePrecedenteKg,
+    evolutionVolumePct,
+    totalBodyweightReps,
+    meilleur1RMSemaine,
+    meilleur1RMSemainePrecedente,
+    disciplineRatePct: discipline.disciplineRatePct,
+    plannedRepsTotal: discipline.plannedRepsTotal,
+    completedRepsTotal: discipline.completedRepsTotal,
+    poidsDebutSemaineKg,
+    poidsFinSemaineKg,
+    variationPoidsKg,
+    rythmeCibleKg,
+    verdict,
+    verdictTitre,
+    verdictResume,
+    pointsForts,
+    pointsACorriger,
+    jours,
+  };
+}
+

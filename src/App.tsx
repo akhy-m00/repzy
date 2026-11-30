@@ -1,0 +1,511 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  BarChart3,
+  Calendar,
+  Dumbbell,
+  Home,
+  Map,
+  Moon,
+  Sun,
+  User,
+  WifiOff,
+} from 'lucide-react';
+import {
+  addDaysISO,
+  type EntreePesee,
+  type ProfilUtilisateur,
+} from './lib/fitnessEngine';
+import { getMondayISO } from './lib/weeklyReportEngine';
+import type { JourProgramme, ProgrammeAdapte } from './lib/programGenerator';
+import {
+  createDefaultProfile,
+  hasPersonalizedName,
+  storageService,
+  type MensurationRecord,
+  type PhotoProgressionRecord,
+  type SeanceEnregistree,
+  type SeancePlanifiee,
+} from './services/storageService';
+import { useTheme } from './hooks/useTheme';
+import { RepzyLogo } from './components/RepzyLogo';
+import { LandingPage } from './components/LandingPage';
+import { ProfileTab } from './components/ProfileTab';
+import { RoadmapTab } from './components/RoadmapTab';
+import { CalendarTab } from './components/CalendarTab';
+import { LiveWorkoutTab } from './components/LiveWorkoutTab';
+import { StatsTab } from './components/StatsTab';
+
+type TabKey = 'profile' | 'roadmap' | 'calendar' | 'workout' | 'stats';
+type ViewMode = 'landing' | 'app';
+
+const TABS: Array<{
+  key: TabKey;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { key: 'profile', label: 'Profil', icon: User },
+  { key: 'roadmap', label: 'Parcours', icon: Map },
+  { key: 'calendar', label: 'Calendrier', icon: Calendar },
+  { key: 'workout', label: 'Séance', icon: Dumbbell },
+  { key: 'stats', label: 'Stats', icon: BarChart3 },
+];
+
+export default function App() {
+  const { theme, toggleTheme } = useTheme();
+  const [view, setView] = useState<ViewMode>('landing');
+  const [activeTab, setActiveTab] = useState<TabKey>('profile');
+  const [profile, setProfile] = useState<ProfilUtilisateur | null>(null);
+  const [weighIns, setWeighIns] = useState<EntreePesee[]>([]);
+  const [workouts, setWorkouts] = useState<SeanceEnregistree[]>([]);
+  const [plannedSessions, setPlannedSessions] = useState<SeancePlanifiee[]>([]);
+  const [measurements, setMeasurements] = useState<MensurationRecord[]>([]);
+  const [photos, setPhotos] = useState<PhotoProgressionRecord[]>([]);
+  const [activePlannedSession, setActivePlannedSession] =
+    useState<SeancePlanifiee | null>(null);
+  const [activeProgramDay, setActiveProgramDay] =
+    useState<JourProgramme | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [toast, setToast] = useState<string | null>(null);
+
+  const personalizedName = hasPersonalizedName(profile)
+    ? profile!.nom.trim()
+    : null;
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const refreshAll = useCallback(async (ensureDefault = false) => {
+    try {
+      let loadedProfile = await storageService.getProfile();
+      if (!loadedProfile && ensureDefault) {
+        loadedProfile = await storageService.saveProfile(
+          createDefaultProfile()
+        );
+      }
+
+      const [
+        loadedWeighIns,
+        loadedWorkouts,
+        loadedPlanned,
+        loadedMeasurements,
+        loadedPhotos,
+      ] = await Promise.all([
+        storageService.getWeighIns(),
+        storageService.getWorkouts(),
+        storageService.getPlannedSessions(),
+        storageService.getMeasurements(),
+        storageService.getProgressPhotos(),
+      ]);
+
+      setProfile(loadedProfile);
+      setWeighIns(loadedWeighIns);
+      setWorkouts(loadedWorkouts);
+      setPlannedSessions(loadedPlanned);
+      setMeasurements(loadedMeasurements);
+      setPhotos(loadedPhotos);
+    } catch {
+      // Fallback mémoire propre si IndexedDB est bloqué (ex: navigation privée restrictive)
+      if (ensureDefault) {
+        setProfile((prev) => prev ?? createDefaultProfile());
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll(false);
+  }, [refreshAll]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const handleSaveFirstName = async (firstName: string) => {
+    try {
+      const existing = await storageService.getProfile();
+      const nextProfile = existing
+        ? { ...existing, nom: firstName }
+        : createDefaultProfile(firstName);
+      await storageService.saveProfile(nextProfile);
+      setProfile(nextProfile);
+    } catch {
+      setProfile((prev) =>
+        prev ? { ...prev, nom: firstName } : createDefaultProfile(firstName)
+      );
+    }
+  };
+
+  const handleSelectTab = (tab: TabKey) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleEnterApp = async (initialTab: TabKey = 'profile') => {
+    if (!profile) {
+      await refreshAll(true);
+    }
+    setActiveTab(initialTab);
+    setView('app');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleReturnLanding = () => {
+    setView('landing');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveProfile = async (next: ProfilUtilisateur) => {
+    await storageService.saveProfile(next);
+    setProfile(next);
+  };
+
+  const handleAddWeighIn = async (
+    dateISO: string,
+    poidsKg: number,
+    note?: string
+  ) => {
+    await storageService.addWeighIn({ dateISO, poidsKg, note });
+    await refreshAll(true);
+    showToast(`Pesée de ${poidsKg} kg enregistrée.`);
+  };
+
+  const handleDeleteWeighIn = async (id: number) => {
+    await storageService.deleteWeighIn(id);
+    await refreshAll(true);
+  };
+
+  const handleDeleteWorkout = async (id: number) => {
+    await storageService.deleteWorkout(id);
+    await refreshAll(true);
+  };
+
+  const handleAddPlannedSession = async (
+    session: Omit<SeancePlanifiee, 'id'>
+  ) => {
+    await storageService.addPlannedSession(session);
+    await refreshAll(true);
+    showToast(`Séance planifiée à ${session.plannedTime}.`);
+  };
+
+  const handleRescheduleSession = async (
+    id: number,
+    newDateISO: string,
+    newTime?: string
+  ) => {
+    await storageService.reschedulePlannedSession(id, newDateISO, newTime);
+    await refreshAll(true);
+    showToast(`Séance reportée au ${newDateISO}.`);
+  };
+
+  const handleDeletePlannedSession = async (id: number) => {
+    await storageService.deletePlannedSession(id);
+    await refreshAll(true);
+  };
+
+  const handleStartPlannedWorkout = (session: SeancePlanifiee) => {
+    setActiveProgramDay(null);
+    setActivePlannedSession(session);
+    handleSelectTab('workout');
+  };
+
+  const handleApplyProgramToCalendar = async (program: ProgrammeAdapte) => {
+    const mondayISO = getMondayISO(new Date().toISOString().slice(0, 10));
+    for (const jour of program.jours) {
+      const dateISO = addDaysISO(mondayISO, jour.jourIndex);
+      await storageService.addPlannedSession({
+        dateISO,
+        plannedTime: jour.heureSuggerer,
+        programmeId: jour.seanceId,
+        programmeNom: jour.titre,
+        status: 'planifiee',
+      });
+    }
+    await refreshAll(true);
+    showToast(
+      `${program.jours.length} séances planifiées dans le Calendrier !`
+    );
+  };
+
+  const handleStartProgramDay = (day: JourProgramme) => {
+    setActivePlannedSession(null);
+    setActiveProgramDay(day);
+    handleSelectTab('workout');
+  };
+
+  const handleAddMeasurement = async (
+    entry: Omit<MensurationRecord, 'id'>
+  ) => {
+    await storageService.addMeasurement(entry);
+    await refreshAll(true);
+    showToast('Mensurations enregistrées.');
+  };
+
+  const handleDeleteMeasurement = async (id: number) => {
+    await storageService.deleteMeasurement(id);
+    await refreshAll(true);
+  };
+
+  const handleAddPhoto = async (entry: Omit<PhotoProgressionRecord, 'id'>) => {
+    await storageService.addProgressPhoto(entry);
+    await refreshAll(true);
+    showToast('Photo ajoutée au coffre-fort local.');
+  };
+
+  const handleDeletePhoto = async (id: number) => {
+    await storageService.deleteProgressPhoto(id);
+    await refreshAll(true);
+  };
+
+  const handleApplyCalorieAdjustment = async (deltaKcal: number) => {
+    if (!profile) return;
+    const next: ProfilUtilisateur = {
+      ...profile,
+      ajustementCaloriqueActif:
+        (profile.ajustementCaloriqueActif ?? 0) + deltaKcal,
+    };
+    await storageService.saveProfile(next);
+    setProfile(next);
+    showToast(
+      `Plan ajusté de ${deltaKcal > 0 ? '+' : ''}${deltaKcal} kcal/jour.`
+    );
+  };
+
+  const handleExportJSON = async () => {
+    const json = await storageService.exportToJSON();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `repzy-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Sauvegarde JSON téléchargée.');
+  };
+
+  const handleImportJSON = async (file: File) => {
+    try {
+      const content = await file.text();
+      await storageService.importFromJSON(content);
+      await refreshAll(true);
+      showToast('Sauvegarde JSON importée avec succès.');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erreur lors de l’import JSON.'
+      );
+    }
+  };
+
+  if (view === 'landing') {
+    return (
+      <LandingPage
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        userName={personalizedName}
+        onSaveFirstName={handleSaveFirstName}
+        onEnterApp={handleEnterApp}
+      />
+    );
+  }
+
+  if (!profile) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[var(--bg-main)] text-[var(--text-secondary)] text-sm">
+        Chargement de REPZY…
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {/* Conteneur principal sans transform/overflow pour ne jamais casser position:fixed */}
+      <div className="min-h-dvh flex flex-col bg-[var(--bg-main)] text-[var(--text-primary)]">
+        {/* En-tête compact de l'application */}
+        <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--nav-bg)] backdrop-blur-md">
+          <div className="max-w-2xl mx-auto px-4 h-14 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={handleReturnLanding}
+                title="Revenir à la page d'accueil"
+                aria-label="REPZY — Revenir à la page d'accueil"
+                className="flex items-center min-h-11 hover:opacity-85 transition cursor-pointer shrink-0"
+              >
+                <RepzyLogo size="sm" />
+              </button>
+              {personalizedName && (
+                <span className="hidden xs:inline-block sm:inline-block truncate text-xs font-semibold text-[var(--text-secondary)] border-l border-[var(--border-subtle)] pl-2">
+                  Salut, <strong className="text-[var(--text-primary)]">{personalizedName}</strong>
+                </span>
+              )}
+              {isOffline && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--bg-elevated)] text-[var(--accent)] shrink-0">
+                  <WifiOff className="w-3 h-3" /> Hors ligne
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleReturnLanding}
+                aria-label="Présentation"
+                className="min-h-11 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent)] transition cursor-pointer"
+              >
+                <Home className="w-4 h-4" />
+                <span className="hidden sm:inline">Accueil</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={
+                  theme === 'dark'
+                    ? 'Passer au thème clair'
+                    : 'Passer au thème sombre'
+                }
+                className="w-11 h-11 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-primary)] hover:border-[var(--accent)] transition cursor-pointer"
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-[var(--accent)]" />
+                ) : (
+                  <Moon className="w-4 h-4 text-[var(--accent)]" />
+                )}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Notification toast */}
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-bold shadow-lg"
+          >
+            {toast}
+          </div>
+        )}
+
+        {/* Contenu principal avec pb-28 pour que la barre fixe ne masque jamais rien */}
+        <main className="flex-1 max-w-2xl w-full mx-auto px-4 pt-4 pb-28">
+          <div key={activeTab} className="repzy-tab-enter">
+            {activeTab === 'profile' && (
+              <ProfileTab
+                profile={profile}
+                onSaveProfile={handleSaveProfile}
+                onExportJSON={handleExportJSON}
+                onImportJSON={handleImportJSON}
+              />
+            )}
+            {activeTab === 'roadmap' && (
+              <RoadmapTab
+                profile={profile}
+                onApplyProgramToCalendar={handleApplyProgramToCalendar}
+                onStartProgramDay={handleStartProgramDay}
+              />
+            )}
+            {activeTab === 'calendar' && (
+              <CalendarTab
+                profile={profile}
+                plannedSessions={plannedSessions}
+                workouts={workouts}
+                weighIns={weighIns}
+                onAddPlannedSession={handleAddPlannedSession}
+                onRescheduleSession={handleRescheduleSession}
+                onDeletePlannedSession={handleDeletePlannedSession}
+                onStartPlannedWorkout={handleStartPlannedWorkout}
+              />
+            )}
+            {activeTab === 'workout' && (
+              <LiveWorkoutTab
+                profile={profile}
+                activePlannedSession={activePlannedSession}
+                activeProgramDay={activeProgramDay}
+                onClearActivePlannedSession={() =>
+                  setActivePlannedSession(null)
+                }
+                onClearActiveProgramDay={() => setActiveProgramDay(null)}
+                onWorkoutSaved={() => refreshAll(true)}
+              />
+            )}
+            {activeTab === 'stats' && (
+              <StatsTab
+                profile={profile}
+                weighIns={weighIns}
+                workouts={workouts}
+                plannedSessions={plannedSessions}
+                measurements={measurements}
+                photos={photos}
+                onAddWeighIn={handleAddWeighIn}
+                onDeleteWeighIn={handleDeleteWeighIn}
+                onApplyCalorieAdjustment={handleApplyCalorieAdjustment}
+                onDeleteWorkout={handleDeleteWorkout}
+                onAddMeasurement={handleAddMeasurement}
+                onDeleteMeasurement={handleDeleteMeasurement}
+                onAddPhoto={handleAddPhoto}
+                onDeletePhoto={handleDeletePhoto}
+              />
+            )}
+          </div>
+
+          {/* Signature officielle dans la zone défilante, au-dessus du pb-28 */}
+          <footer className="mt-10 pt-5 border-t border-[var(--border-subtle)] text-center space-y-1 text-xs text-[var(--text-secondary)]">
+            <p className="font-light">
+              Développé et conçu par{' '}
+              <span className="font-semibold text-[var(--text-primary)] inline-flex items-center gap-1">
+                El Hadji Mor Ndiaye
+                <span
+                  aria-hidden="true"
+                  className="inline-block w-1.5 h-1.5 rounded-full bg-[#4EE388]"
+                />
+              </span>
+            </p>
+            <p className="text-[11px] opacity-75">REPZY • Projet Open-Source</p>
+          </footer>
+        </main>
+      </div>
+
+      {/* Barre de navigation inférieure STRICTEMENT FIXE (hors de tout overflow/transform/filter) */}
+      <nav
+        aria-label="Navigation principale"
+        className="fixed bottom-0 left-0 right-0 z-50 border-t border-[var(--border-subtle)] bg-[var(--nav-bg)] backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="max-w-2xl mx-auto grid grid-cols-5 px-1 py-1.5">
+          {TABS.map(({ key, label, icon: Icon }) => {
+            const active = activeTab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => handleSelectTab(key)}
+                aria-current={active ? 'page' : undefined}
+                className={`min-h-12 flex flex-col items-center justify-center gap-1 rounded-xl transition cursor-pointer ${
+                  active
+                    ? 'text-[var(--accent)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon
+                  className={`w-5 h-5 ${active ? 'stroke-[2.5]' : 'stroke-[2]'}`}
+                />
+                <span className="text-[11px] font-bold leading-none">
+                  {label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </>
+  );
+}
