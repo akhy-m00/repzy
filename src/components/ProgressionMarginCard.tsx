@@ -89,7 +89,7 @@ export const ProgressionMarginCard: React.FC<ProgressionMarginCardProps> = ({
               {margin.strength.sessionsCount > 1 ? 's' : ''}
             </span>
           </div>
-          <p className="font-display text-2xl font-black leading-none text-[var(--text-primary)]">
+          <p className="text-xl font-extrabold leading-none text-[var(--text-primary)]">
             {margin.strength.sessionsCount >= 2
               ? `${margin.strength.delta1RMPct >= 0 ? '+' : ''}${margin.strength.delta1RMPct} %`
               : margin.strength.sessionsCount === 1
@@ -117,7 +117,7 @@ export const ProgressionMarginCard: React.FC<ProgressionMarginCardProps> = ({
               {margin.endurance.sessionsCount > 1 ? 's' : ''}
             </span>
           </div>
-          <p className="font-display text-2xl font-black leading-none text-[var(--accent)]">
+          <p className="text-xl font-extrabold leading-none text-[var(--accent)]">
             {margin.endurance.totalKm.toFixed(2)} KM
           </p>
           <p className="text-[11px] text-[var(--text-secondary)] truncate">
@@ -164,7 +164,7 @@ export const ProgressionMarginCard: React.FC<ProgressionMarginCardProps> = ({
                 : ' faites'}
             </span>
           </div>
-          <p className="font-display text-2xl font-black leading-none text-[var(--text-primary)]">
+          <p className="text-xl font-extrabold leading-none text-[var(--text-primary)]">
             {margin.regularity.regularityPct} %
           </p>
           <p className="text-[11px] text-[var(--text-secondary)] truncate">

@@ -534,15 +534,15 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     ctx.fillStyle = '#4EE388';
     ctx.fillRect(0, 0, canvas.width, 6);
 
-    // Logo fusionné [R]EPZY (R vert menthe + EPZY blanc)
-    ctx.font = '900 22px "Barlow Condensed", Helvetica, Arial, sans-serif';
+    // Logo fusionné [R]EPZY (R vert menthe + EPZY blanc en Space Grotesk)
+    ctx.font = '700 20px "Space Grotesk", Helvetica, Arial, sans-serif';
     ctx.fillStyle = '#4EE388';
     ctx.fillText('R', 18, 34);
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText('EPZY', 30, 34);
-    ctx.font = '600 13px "Plus Jakarta Sans", Helvetica, Arial, sans-serif';
+    ctx.fillText('EPZY', 33, 34);
+    ctx.font = '600 13px "Inter", Helvetica, Arial, sans-serif';
     ctx.fillStyle = '#A1A1AA';
-    ctx.fillText(activityMeta.shortLabel.toUpperCase(), 86, 34);
+    ctx.fillText(activityMeta.shortLabel.toUpperCase(), 96, 34);
 
     // Distance géante
     ctx.font = '900 56px Helvetica, Arial, sans-serif';
@@ -1096,10 +1096,10 @@ export const CardioTab: React.FC<CardioTabProps> = ({
 
             <div className="text-center py-2">
               <div className="flex items-baseline justify-center gap-2">
-                <span className="font-display text-7xl font-black tracking-tight tabular-nums leading-none">
+                <span className="text-6xl font-black tracking-tighter tabular-nums leading-none">
                   {distanceKm.toFixed(2)}
                 </span>
-                <span className="font-display text-2xl font-black text-[#4EE388]">
+                <span className="text-lg font-extrabold text-[#4EE388]">
                   KM
                 </span>
               </div>
@@ -1142,7 +1142,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({
                     ? 'Vitesse (20s)'
                     : 'Allure (20s)'}
                 </span>
-                <strong className="font-display text-base sm:text-lg font-black mt-0.5 block text-[#4EE388] truncate">
+                <strong className="text-sm sm:text-base font-black mt-0.5 block text-[#4EE388] truncate">
                   {activityMeta.primaryMetric === 'speed'
                     ? `${(rollingSpeedKmh > 0 ? rollingSpeedKmh : avgSpeedKmh).toFixed(1)} km/h`
                     : rollingPaceFormatted !== `--'--"/km`

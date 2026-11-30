@@ -100,7 +100,7 @@ function buildRepzyLogoSvgMarkup(): string {
       <path d="M70 57H124L0 179V127L70 57Z" fill="#4EE388"/>
       <path d="M122 85L214 179H161L122 139L83 179H30L122 85Z" fill="#4EE388"/>
     </g>
-    <text x="61" y="45" fill="#FFFFFF" font-family="'Barlow Condensed', 'Arial Narrow', Helvetica, Arial, sans-serif" font-weight="900" font-size="44" letter-spacing="2">EPZY</text>
+    <text x="61" y="42" fill="#FFFFFF" font-family="'Space Grotesk', Helvetica, Arial, sans-serif" font-weight="700" font-size="36" letter-spacing="3">EPZY</text>
   </svg>`;
 }
 

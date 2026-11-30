@@ -7,16 +7,16 @@ export interface RepzyLogoProps {
 }
 
 const SIZE_MAP = {
-  sm: { iconH: 22, textClass: 'text-[1.45rem] tracking-[0.04em]' },
-  md: { iconH: 27, textClass: 'text-[1.8rem] tracking-[0.04em]' },
-  lg: { iconH: 36, textClass: 'text-[2.45rem] tracking-[0.05em]' },
+  sm: { iconH: 22, textClass: 'text-[1.15rem]' },
+  md: { iconH: 26, textClass: 'text-[1.45rem]' },
+  lg: { iconH: 34, textClass: 'text-[1.95rem]' },
 };
 
 /**
  * Logo vectoriel fusionné [R]EPZY.
  * - Le symbole géométrique (R + flèche ascendante) vert menthe (#4EE388)
  *   sert directement de première lettre et se colle harmonieusement à "EPZY".
- * - Aucune redondance du « R » : rendu propre [R]EPZY en Barlow Condensed.
+ * - Typographie géométrique Space Grotesk réservée exclusivement à "EPZY".
  */
 export const RepzyLogo: React.FC<RepzyLogoProps> = ({
   size = 'md',
@@ -52,7 +52,7 @@ export const RepzyLogo: React.FC<RepzyLogoProps> = ({
 
       {showWordmark && (
         <span
-          className={`font-display font-black leading-[0.86] uppercase translate-y-[0.5px] ${textClass}`}
+          className={`font-brand font-bold tracking-wider uppercase leading-none translate-y-[0.5px] ${textClass}`}
           style={{ color: 'currentColor' }}
         >
           EPZY
