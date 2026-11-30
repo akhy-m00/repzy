@@ -16,10 +16,12 @@ import {
   type ProfilUtilisateur,
 } from './fitnessEngine';
 import type {
+  CardioSessionRecord,
   SeanceEnregistree,
   SeancePlanifiee,
   SerieDeclaree,
 } from '../services/storageService';
+import { CARDIO_ACTIVITIES } from './cardioEngine';
 
 export type VerdictHebdomadaire =
   | 'sur_la_bonne_voie'
@@ -78,6 +80,10 @@ export interface RapportHebdomadaire {
   pointsForts: string[];
   pointsACorriger: string[];
   jours: JourSemaineResume[];
+  cardioSessionsCount: number;
+  cardioTotalKm: number;
+  cardioDurationMinutes: number;
+  cardioCaloriesKcal: number;
 }
 
 export const JOURS_SEMAINE_FR = [
@@ -195,6 +201,7 @@ export interface AnalyzeWeeklyReportInput {
   plannedSessions: SeancePlanifiee[];
   workouts: SeanceEnregistree[];
   weighIns: EntreePesee[];
+  cardioSessions?: CardioSessionRecord[];
 }
 
 /**
@@ -220,6 +227,19 @@ export function analyzeWeeklyReport(
   );
   const prevWorkouts = input.workouts.filter(
     (w) => w.dateISO >= prevWeekStartISO && w.dateISO <= prevWeekEndISO
+  );
+  const weekCardio = (input.cardioSessions ?? []).filter(
+    (c) => c.dateISO >= weekStartISO && c.dateISO <= weekEndISO
+  );
+  const cardioSessionsCount = weekCardio.length;
+  const cardioTotalKm =
+    Math.round(weekCardio.reduce((sum, c) => sum + c.distanceKm, 0) * 100) /
+    100;
+  const cardioDurationMinutes = Math.round(
+    weekCardio.reduce((sum, c) => sum + c.durationSeconds, 0) / 60
+  );
+  const cardioCaloriesKcal = Math.round(
+    weekCardio.reduce((sum, c) => sum + c.caloriesKcal, 0)
   );
 
   // 1. Assiduité (hors séances purement marquées repos)
@@ -315,9 +335,55 @@ export function analyzeWeeklyReport(
   const weekDates = getWeekDatesISO(weekStartISO);
   const jours: JourSemaineResume[] = weekDates.map((dateISO, idx) => {
     const dayWorkouts = weekWorkouts.filter((w) => w.dateISO === dateISO);
+    const dayCardio = weekCardio.filter((c) => c.dateISO === dateISO);
     const dayPlanned = weekPlanned.filter((s) => s.dateISO === dateISO);
 
-    if (dayWorkouts.length > 0) {
+    const cardioLines = dayCardio.map((c) => {
+      const lbl = CARDIO_ACTIVITIES[c.activity].shortLabel;
+      const metric =
+        c.activity === 'velo_exterieur'
+          ? `${c.avgSpeedKmh} km/h`
+          : c.avgPaceFormatted;
+      return `${lbl} ${c.distanceKm.toFixed(2)} km (${metric}, ${c.caloriesKcal} kcal)`;
+    });
+
+    if (dayWorkouts.length > 0 || dayCardio.length > 0) {
+      if (dayWorkouts.length === 0 && dayCardio.length > 0) {
+        const c = dayCardio[0];
+        const startH = formatHourFromISO(c.startedAt);
+        const endH = formatHourFromISO(c.endedAt);
+        const horaireLabel =
+          startH && endH ? `${startH} – ${endH}` : 'Sortie cardio';
+        const totalMin = Math.max(
+          1,
+          Math.round(
+            dayCardio.reduce((sum, item) => sum + item.durationSeconds, 0) / 60
+          )
+        );
+        const totalKm =
+          Math.round(
+            dayCardio.reduce((sum, item) => sum + item.distanceKm, 0) * 100
+          ) / 100;
+        const totalKcal = dayCardio.reduce(
+          (sum, item) => sum + item.caloriesKcal,
+          0
+        );
+        return {
+          dateISO,
+          jourLabel: JOURS_SEMAINE_FR[idx],
+          statut: 'terminee',
+          horaireLabel,
+          dureeMinutes: totalMin,
+          programmeNom: CARDIO_ACTIVITIES[c.activity].label,
+          exercicesResume: cardioLines.join(', '),
+          exercicesLignes: cardioLines,
+          annonceVsRealiseLabel: `${totalKm.toFixed(2)} km · ${totalKcal} kcal`,
+          disciplineRatePct: 100,
+          volumeKg: 0,
+          bodyweightReps: 0,
+        };
+      }
+
       const w = dayWorkouts[0];
       const startH = formatHourFromISO(w.startedAt);
       const endH = formatHourFromISO(w.endedAt ?? w.horodatageISO);
@@ -332,27 +398,34 @@ export function analyzeWeeklyReport(
         .slice(0, 3)
         .join(', ');
 
-      const exercicesLignes = dayWorkouts.flatMap((dw) =>
-        dw.exercices.map((ex) => {
-          const validCount = ex.series.filter((s) => s.validee).length;
-          const maxWeight = ex.series.reduce(
-            (m, s) => Math.max(m, s.completedWeight ?? s.chargeKg ?? 0),
-            0
-          );
-          const detail =
-            maxWeight > 0
-              ? `${validCount}/${ex.series.length} ser. @ ${maxWeight} kg`
-              : `${validCount}/${ex.series.length} ser. (PDC)`;
-          return `${ex.nom} (${detail})`;
-        })
-      );
+      const exercicesLignes = [
+        ...dayWorkouts.flatMap((dw) =>
+          dw.exercices.map((ex) => {
+            const validCount = ex.series.filter((s) => s.validee).length;
+            const maxWeight = ex.series.reduce(
+              (m, s) => Math.max(m, s.completedWeight ?? s.chargeKg ?? 0),
+              0
+            );
+            const detail =
+              maxWeight > 0
+                ? `${validCount}/${ex.series.length} ser. @ ${maxWeight} kg`
+                : `${validCount}/${ex.series.length} ser. (PDC)`;
+            return `${ex.nom} (${detail})`;
+          })
+        ),
+        ...cardioLines,
+      ];
 
       return {
         dateISO,
         jourLabel: JOURS_SEMAINE_FR[idx],
         statut: 'terminee',
         horaireLabel,
-        dureeMinutes: dayWorkouts.reduce((acc, dw) => acc + dw.dureeMinutes, 0),
+        dureeMinutes:
+          dayWorkouts.reduce((acc, dw) => acc + dw.dureeMinutes, 0) +
+          Math.round(
+            dayCardio.reduce((acc, dc) => acc + dc.durationSeconds, 0) / 60
+          ),
         programmeNom: w.programmeNom,
         exercicesResume: exNames || w.programmeNom,
         exercicesLignes:
@@ -529,6 +602,23 @@ export function analyzeWeeklyReport(
     );
   }
 
+  // Analyse Cardio & Morphologie (avertissement honnête Ectomorphe prise de masse)
+  if (cardioSessionsCount > 0) {
+    if (
+      input.profile.morphologie === 'ectomorphe' &&
+      input.profile.objectif === 'prise_de_masse' &&
+      (cardioTotalKm >= 10 || cardioCaloriesKcal >= 700)
+    ) {
+      pointsACorriger.push(
+        `Attention profil Ectomorphe : ${cardioTotalKm.toFixed(1)} km de cardio (${cardioCaloriesKcal} kcal brûlées) cette semaine. Compense impérativement ces calories en glucides pour ne pas freiner ta prise de masse.`
+      );
+    } else {
+      pointsForts.push(
+        `Cardio actif : ${cardioTotalKm.toFixed(1)} km parcourus en ${cardioDurationMinutes} min (${cardioCaloriesKcal} kcal dépensées).`
+      );
+    }
+  }
+
   // Classification stricte en 4 niveaux
   let verdict: VerdictHebdomadaire;
   let verdictTitre: string;
@@ -615,6 +705,10 @@ export function analyzeWeeklyReport(
     pointsForts,
     pointsACorriger,
     jours,
+    cardioSessionsCount,
+    cardioTotalKm,
+    cardioDurationMinutes,
+    cardioCaloriesKcal,
   };
 }
 

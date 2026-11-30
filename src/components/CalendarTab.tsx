@@ -22,14 +22,17 @@ import { computeStreaksAndBadges } from '../lib/badgesEngine';
 import { downloadWeeklyReportPDF } from '../lib/pdfReportGenerator';
 import { PROGRAMMES_DEFAUT } from '../data/defaultWorkouts';
 import type {
+  CardioSessionRecord,
   SeanceEnregistree,
   SeancePlanifiee,
 } from '../services/storageService';
+import { CARDIO_ACTIVITIES, formatCardioDuration } from '../lib/cardioEngine';
 
 interface CalendarTabProps {
   profile: ProfilUtilisateur;
   plannedSessions: SeancePlanifiee[];
   workouts: SeanceEnregistree[];
+  cardioSessions: CardioSessionRecord[];
   weighIns: EntreePesee[];
   onAddPlannedSession: (session: Omit<SeancePlanifiee, 'id'>) => Promise<void>;
   onRescheduleSession: (
@@ -69,6 +72,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   profile,
   plannedSessions,
   workouts,
+  cardioSessions,
   weighIns,
   onAddPlannedSession,
   onRescheduleSession,
@@ -102,8 +106,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         plannedSessions,
         workouts,
         weighIns,
+        cardioSessions,
       }),
-    [weekStartISO, profile, plannedSessions, workouts, weighIns]
+    [weekStartISO, profile, plannedSessions, workouts, weighIns, cardioSessions]
   );
 
   const badgesSummary = useMemo(
@@ -195,8 +200,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             </span>
             <span className="text-[var(--text-secondary)] tabular-nums">
               {weeklyReport.seancesRealisees} faite
-              {weeklyReport.seancesRealisees > 1 ? 's' : ''} ·{' '}
-              {weeklyReport.disciplineRatePct}% discipline
+              {weeklyReport.seancesRealisees > 1 ? 's' : ''}
+              {weeklyReport.cardioTotalKm > 0
+                ? ` · ${weeklyReport.cardioTotalKm.toFixed(1)} km cardio`
+                : ''}{' '}
+              · {weeklyReport.disciplineRatePct}% discipline
             </span>
           </div>
 
@@ -232,6 +240,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         {weekDates.map((dateISO, idx) => {
           const isToday = dateISO === todayISO;
           const dayWorkouts = workouts.filter((w) => w.dateISO === dateISO);
+          const dayCardio = cardioSessions.filter((c) => c.dateISO === dateISO);
           const dayPlanned = plannedSessions.filter((s) => s.dateISO === dateISO);
           const activePlanned = dayPlanned.filter(
             (s) => s.status === 'planifiee'
@@ -241,6 +250,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           );
           const isRestDay =
             dayWorkouts.length === 0 &&
+            dayCardio.length === 0 &&
             activePlanned.length === 0 &&
             postponedSessions.length === 0;
 
@@ -381,6 +391,37 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         {w.disciplineRatePct !== undefined
                           ? ` · Discipline ${w.disciplineRatePct}%`
                           : ''}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Sorties CARDIO (Course & Vélo) terminées ce jour */}
+              {dayCardio.map((c) => {
+                const range = formatHourRange(c.startedAt, c.endedAt);
+                return (
+                  <div
+                    key={`cardio-${c.id}`}
+                    className="p-3 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/35 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold inline-flex items-center gap-1.5 text-[var(--accent)]">
+                        <CheckCircle2 className="w-4 h-4" />
+                        {CARDIO_ACTIVITIES[c.activity].label} ·{' '}
+                        {c.distanceKm.toFixed(2)} km
+                      </span>
+                      <span className="text-[11px] font-bold tabular-nums">
+                        {formatCardioDuration(c.durationSeconds, false)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                      <span>{range ? `Créneau : ${range}` : 'Sortie GPS'}</span>
+                      <span>
+                        {c.activity === 'velo_exterieur'
+                          ? `${c.avgSpeedKmh} km/h`
+                          : c.avgPaceFormatted}{' '}
+                        · <strong>{c.caloriesKcal} kcal</strong>
                       </span>
                     </div>
                   </div>

@@ -30,6 +30,12 @@ import {
   getAnimationMetadata,
   resolveExerciseAnimationFamily,
 } from '../components/ExerciseAnimation';
+import {
+  calculateCardioCalories,
+  evaluateGpsDelta,
+  formatPaceMinPerKm,
+  haversineDistanceKm,
+} from './cardioEngine';
 import type {
   SeanceEnregistree,
   SeancePlanifiee,
@@ -867,6 +873,69 @@ describe('REPZY — Programmes Morphologiques, Calculateur de Disques & Badges',
     expect(resolveExerciseAnimationFamily('Développé militaire')).toBe('shoulder_press');
     expect(resolveExerciseAnimationFamily('Curl biceps')).toBe('arms_isolation');
     expect(resolveExerciseAnimationFamily('Gainage dynamique')).toBe('core_metabolic');
+  });
+});
+
+describe('REPZY — Moteur Cardio GPS (Haversine, Filtrage, Allure & MET)', () => {
+  it('Scénario 21 : Formule de Haversine (distance exacte entre coordonnées GPS connues)', () => {
+    // Même point -> 0 km
+    expect(haversineDistanceKm(48.8584, 2.2945, 48.8584, 2.2945)).toBe(0);
+
+    // Tour Eiffel (48.8584, 2.2945) -> Arc de Triomphe (48.8738, 2.2950) ≈ 1.713 km
+    const distKm = haversineDistanceKm(48.8584, 2.2945, 48.8738, 2.295);
+    expect(distKm).toBeGreaterThan(1.7);
+    expect(distKm).toBeLessThan(1.73);
+  });
+
+  it('Scénario 22 : Filtrage anti-parasites GPS (accuracy > 35m, micro-dérives < 3m, sauts aberrants)', () => {
+    const base = { lat: 48.8584, lon: 2.2945, accuracy: 8, timestampMs: 10000 };
+
+    // Précision médiocre (> 35m) -> rejeté
+    const badAcc = evaluateGpsDelta(
+      base,
+      { lat: 48.859, lon: 2.2945, accuracy: 48, timestampMs: 20000 },
+      'course_exterieur'
+    );
+    expect(badAcc.accepted).toBe(false);
+    expect(badAcc.reason).toBe('low_accuracy');
+
+    // Micro-dérive (< 3m) -> rejeté
+    const micro = evaluateGpsDelta(
+      base,
+      { lat: 48.85841, lon: 2.2945, accuracy: 5, timestampMs: 15000 },
+      'course_exterieur'
+    );
+    expect(micro.accepted).toBe(false);
+    expect(micro.reason).toBe('micro_drift');
+
+    // Saut aberrant (~60 km/h) : rejeté en course (> 45 km/h), accepté à vélo (<= 85 km/h)
+    // 100 m en 6 s = 60 km/h
+    const fastPoint = {
+      lat: 48.8593,
+      lon: 2.2945,
+      accuracy: 8,
+      timestampMs: 16000,
+    };
+    const spikeRun = evaluateGpsDelta(base, fastPoint, 'course_exterieur');
+    expect(spikeRun.accepted).toBe(false);
+    expect(spikeRun.reason).toBe('speed_spike');
+
+    const okBike = evaluateGpsDelta(base, fastPoint, 'velo_exterieur');
+    expect(okBike.accepted).toBe(true);
+    expect(okBike.deltaKm).toBeGreaterThan(0.09);
+  });
+
+  it('Scénario 23 : Formatage allure min/km et calcul calorique MET (course & vélo)', () => {
+    // 318 secondes sur 1.0 km = 5'18"/km exact
+    expect(formatPaceMinPerKm(318, 1)).toBe(`5'18"/km`);
+    // Distance nulle -> placeholder propre
+    expect(formatPaceMinPerKm(120, 0)).toBe(`--'--"/km`);
+
+    // Course 10 km/h (MET 9.8), 70 kg, 30 min (0.5 h) = Math.round(9.8 * 70 * 0.5) = 343 kcal
+    expect(calculateCardioCalories('course_exterieur', 70, 1800, 10)).toBe(343);
+
+    // Vélo 22 km/h (MET 8.0), 70 kg, 30 min (0.5 h) = Math.round(8.0 * 70 * 0.5) = 280 kcal
+    expect(calculateCardioCalories('velo_exterieur', 70, 1800, 22)).toBe(280);
   });
 });
 

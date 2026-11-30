@@ -41,7 +41,8 @@ interface LandingPageProps {
   onSaveFirstName: (firstName: string) => Promise<void>;
   onOpenInstallModal: () => void;
   onEnterApp: (
-    initialTab?: 'profile' | 'roadmap' | 'calendar' | 'workout' | 'stats'
+    initialTab?: 'profile' | 'roadmap' | 'calendar' | 'workout' | 'stats',
+    workoutSubMode?: 'musculation' | 'cardio'
   ) => void;
 }
 
@@ -359,14 +360,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </h2>
                 </div>
 
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => onEnterApp('workout')}
+                    onClick={() => onEnterApp('workout', 'musculation')}
                     className="repzy-btn-primary px-4 text-xs sm:text-sm inline-flex items-center justify-center gap-2 flex-1 sm:flex-initial cursor-pointer"
                   >
                     <Play className="w-4 h-4 fill-current" />
-                    Lancer ma séance
+                    Musculation
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEnterApp('workout', 'cardio')}
+                    className="repzy-btn-secondary px-4 text-xs sm:text-sm inline-flex items-center justify-center gap-2 flex-1 sm:flex-initial cursor-pointer"
+                  >
+                    <Activity className="w-4 h-4 text-[var(--accent)]" />
+                    Course & Vélo
                   </button>
                   <button
                     type="button"
@@ -374,7 +383,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     className="repzy-btn-secondary px-4 text-xs sm:text-sm inline-flex items-center justify-center gap-2 flex-1 sm:flex-initial cursor-pointer"
                   >
                     <Map className="w-4 h-4 text-[var(--accent)]" />
-                    Voir mon programme
+                    Programme
                   </button>
                 </div>
               </div>

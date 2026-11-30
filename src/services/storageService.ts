@@ -13,6 +13,10 @@ import type {
   SerieRealisee,
   ZoneCorps,
 } from '../lib/fitnessEngine';
+import type {
+  CardioActivityType,
+  KmSplit,
+} from '../lib/cardioEngine';
 
 export interface ProfilRecord extends ProfilUtilisateur {
   id: number; // Toujours 1 (profil local principal)
@@ -96,6 +100,27 @@ export interface PhotoProgressionRecord {
   note?: string;
 }
 
+export interface CardioRouteCoord {
+  lat: number;
+  lon: number;
+}
+
+export interface CardioSessionRecord {
+  id?: number;
+  dateISO: string; // YYYY-MM-DD
+  startedAt: string; // ISO
+  endedAt: string; // ISO
+  activity: CardioActivityType;
+  distanceKm: number;
+  durationSeconds: number;
+  avgSpeedKmh: number;
+  avgPaceFormatted: string;
+  caloriesKcal: number;
+  splits: KmSplit[];
+  routePoints: CardioRouteCoord[];
+  isManualMode: boolean;
+}
+
 export interface RepzyBackupSnapshot {
   app: 'REPZY';
   schemaVersion: number;
@@ -106,6 +131,7 @@ export interface RepzyBackupSnapshot {
   plannedSessions?: SeancePlanifiee[];
   measurements?: MensurationRecord[];
   progressPhotos?: PhotoProgressionRecord[];
+  cardioSessions?: CardioSessionRecord[];
 }
 
 /**
@@ -124,6 +150,7 @@ class RepzyDatabase extends Dexie {
   plannedSessions!: EntityTable<SeancePlanifiee, 'id'>;
   measurements!: EntityTable<MensurationRecord, 'id'>;
   progressPhotos!: EntityTable<PhotoProgressionRecord, 'id'>;
+  cardioSessions!: EntityTable<CardioSessionRecord, 'id'>;
 
   constructor() {
     super('RepzyLocalDB');
@@ -145,6 +172,15 @@ class RepzyDatabase extends Dexie {
       plannedSessions: '++id, dateISO, status',
       measurements: '++id, dateISO',
       progressPhotos: '++id, dateISO',
+    });
+    this.version(4).stores({
+      profile: 'id',
+      weighIns: '++id, dateISO',
+      workouts: '++id, dateISO, programmeId',
+      plannedSessions: '++id, dateISO, status',
+      measurements: '++id, dateISO',
+      progressPhotos: '++id, dateISO',
+      cardioSessions: '++id, dateISO, activity',
     });
   }
 }
@@ -398,6 +434,24 @@ class StorageService {
     await db.progressPhotos.delete(id);
   }
 
+  // ==========================================================================
+  // SORTIES CARDIO (COURSE & VÉLO GPS / TAPIS)
+  // ==========================================================================
+
+  async getCardioSessions(): Promise<CardioSessionRecord[]> {
+    return db.cardioSessions.orderBy('dateISO').reverse().toArray();
+  }
+
+  async saveCardioSession(
+    session: Omit<CardioSessionRecord, 'id'>
+  ): Promise<number> {
+    return (await db.cardioSessions.add(session)) as number;
+  }
+
+  async deleteCardioSession(id: number): Promise<void> {
+    await db.cardioSessions.delete(id);
+  }
+
   async exportSnapshot(): Promise<RepzyBackupSnapshot> {
     const [
       profile,
@@ -406,6 +460,7 @@ class StorageService {
       plannedSessions,
       measurements,
       progressPhotos,
+      cardioSessions,
     ] = await Promise.all([
       this.getProfile(),
       this.getWeighIns(),
@@ -413,11 +468,12 @@ class StorageService {
       this.getPlannedSessions(),
       this.getMeasurements(),
       this.getProgressPhotos(),
+      this.getCardioSessions(),
     ]);
 
     return {
       app: 'REPZY',
-      schemaVersion: 3,
+      schemaVersion: 4,
       exportedAtISO: new Date().toISOString(),
       profile,
       weighIns,
@@ -425,6 +481,7 @@ class StorageService {
       plannedSessions,
       measurements,
       progressPhotos,
+      cardioSessions,
     };
   }
 
@@ -463,6 +520,9 @@ class StorageService {
     const progressPhotos = Array.isArray(snapshot.progressPhotos)
       ? snapshot.progressPhotos
       : [];
+    const cardioSessions = Array.isArray(snapshot.cardioSessions)
+      ? snapshot.cardioSessions
+      : [];
 
     await db.transaction(
       'rw',
@@ -473,6 +533,7 @@ class StorageService {
         db.plannedSessions,
         db.measurements,
         db.progressPhotos,
+        db.cardioSessions,
       ],
       async () => {
         await db.profile.clear();
@@ -481,6 +542,7 @@ class StorageService {
         await db.plannedSessions.clear();
         await db.measurements.clear();
         await db.progressPhotos.clear();
+        await db.cardioSessions.clear();
 
         if (snapshot.profile) {
           await db.profile.put({ ...snapshot.profile, id: 1 });
@@ -511,6 +573,11 @@ class StorageService {
         if (progressPhotos.length > 0) {
           const cleanP = progressPhotos.map(({ id: _id, ...rest }) => rest);
           await db.progressPhotos.bulkAdd(cleanP);
+        }
+
+        if (cardioSessions.length > 0) {
+          const cleanC = cardioSessions.map(({ id: _id, ...rest }) => rest);
+          await db.cardioSessions.bulkAdd(cleanC);
         }
       }
     );

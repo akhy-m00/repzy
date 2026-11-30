@@ -348,11 +348,13 @@ export async function buildWeeklyReportPDFDoc(
       title: 'VOLUME & TEMPS',
       value: volumeTempsVal,
       sub:
-        report.totalBodyweightReps > 0
-          ? `+ ${report.totalBodyweightReps} reps poids du corps`
-          : report.evolutionVolumePct !== null
-            ? `${report.evolutionVolumePct >= 0 ? '+' : ''}${report.evolutionVolumePct} % vs sem. préc.`
-            : 'Semaine de référence',
+        report.cardioTotalKm > 0
+          ? `Cardio : ${report.cardioTotalKm.toFixed(1)} km (${report.cardioCaloriesKcal} kcal)`
+          : report.totalBodyweightReps > 0
+            ? `+ ${report.totalBodyweightReps} reps poids du corps`
+            : report.evolutionVolumePct !== null
+              ? `${report.evolutionVolumePct >= 0 ? '+' : ''}${report.evolutionVolumePct} % vs sem. préc.`
+              : 'Semaine de référence',
     },
     {
       title: 'ÉVOLUTION POIDS',

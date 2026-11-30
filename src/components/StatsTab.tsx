@@ -27,11 +27,13 @@ import {
 import { computeStreaksAndBadges } from '../lib/badgesEngine';
 import { downloadWeeklyReportPDF } from '../lib/pdfReportGenerator';
 import type {
+  CardioSessionRecord,
   MensurationRecord,
   PhotoProgressionRecord,
   SeanceEnregistree,
   SeancePlanifiee,
 } from '../services/storageService';
+import { CARDIO_ACTIVITIES, formatCardioDuration } from '../lib/cardioEngine';
 import { BodyTrackingSection } from './BodyTrackingSection';
 import { ExerciseLabel } from './ExerciseLabel';
 import { TermHint } from './TermHint';
@@ -40,6 +42,7 @@ interface StatsTabProps {
   profile: ProfilUtilisateur;
   weighIns: EntreePesee[];
   workouts: SeanceEnregistree[];
+  cardioSessions: CardioSessionRecord[];
   plannedSessions: SeancePlanifiee[];
   measurements: MensurationRecord[];
   photos: PhotoProgressionRecord[];
@@ -47,6 +50,7 @@ interface StatsTabProps {
   onDeleteWeighIn: (id: number) => Promise<void>;
   onApplyCalorieAdjustment: (deltaKcal: number) => Promise<void>;
   onDeleteWorkout: (id: number) => Promise<void>;
+  onDeleteCardioSession: (id: number) => Promise<void>;
   onAddMeasurement: (entry: Omit<MensurationRecord, 'id'>) => Promise<void>;
   onDeleteMeasurement: (id: number) => Promise<void>;
   onAddPhoto: (entry: Omit<PhotoProgressionRecord, 'id'>) => Promise<void>;
@@ -57,6 +61,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
   profile,
   weighIns,
   workouts,
+  cardioSessions,
   plannedSessions,
   measurements,
   photos,
@@ -64,6 +69,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
   onDeleteWeighIn,
   onApplyCalorieAdjustment,
   onDeleteWorkout,
+  onDeleteCardioSession,
   onAddMeasurement,
   onDeleteMeasurement,
   onAddPhoto,
@@ -92,8 +98,17 @@ export const StatsTab: React.FC<StatsTabProps> = ({
         plannedSessions,
         workouts,
         weighIns,
+        cardioSessions,
       }),
-    [reportWeekStart, profile, plannedSessions, workouts, weighIns]
+    [reportWeekStart, profile, plannedSessions, workouts, weighIns, cardioSessions]
+  );
+
+  const totalCardioKmAllTime = useMemo(
+    () =>
+      Math.round(
+        cardioSessions.reduce((sum, c) => sum + c.distanceKm, 0) * 100
+      ) / 100,
+    [cardioSessions]
   );
 
   const badgesSummary = useMemo(
@@ -522,6 +537,63 @@ export const StatsTab: React.FC<StatsTabProps> = ({
         onAddPhoto={onAddPhoto}
         onDeletePhoto={onDeletePhoto}
       />
+
+      {/* Historique des Sorties Course & Vélo */}
+      <section className="repzy-card p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold flex items-center gap-2">
+            <Activity className="w-4 h-4 text-[var(--accent)]" />
+            Course & Vélo ({cardioSessions.length})
+          </h3>
+          <span className="text-xs font-bold text-[var(--accent)] tabular-nums">
+            Semaine : {weeklyReport.cardioTotalKm.toFixed(2)} km · Total :{' '}
+            {totalCardioKmAllTime.toFixed(2)} km
+          </span>
+        </div>
+
+        {cardioSessions.length === 0 ? (
+          <p className="text-xs text-[var(--text-secondary)] py-3 text-center">
+            Aucune sortie cardio enregistrée. Bascule sur « Course & Vélo » dans
+            l’onglet Séance pour démarrer un suivi GPS.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {cardioSessions.map((c) => (
+              <div
+                key={c.id}
+                className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs tabular-nums"
+              >
+                <div>
+                  <p className="font-bold">
+                    {CARDIO_ACTIVITIES[c.activity].label} ·{' '}
+                    <span className="text-[var(--accent)]">
+                      {c.distanceKm.toFixed(2)} km
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    {c.dateISO} · {formatCardioDuration(c.durationSeconds, false)}{' '}
+                    ·{' '}
+                    {c.activity === 'velo_exterieur'
+                      ? `${c.avgSpeedKmh} km/h`
+                      : c.avgPaceFormatted}{' '}
+                    · {c.caloriesKcal} kcal
+                  </p>
+                </div>
+                {c.id !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteCardioSession(c.id!)}
+                    aria-label="Supprimer cette sortie cardio"
+                    className="text-[var(--text-muted)] hover:text-[var(--danger)] p-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Historique des Séances & Volumes */}
       <section className="repzy-card p-5 space-y-3">

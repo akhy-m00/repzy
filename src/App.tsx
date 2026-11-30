@@ -23,6 +23,7 @@ import {
   createDefaultProfile,
   hasPersonalizedName,
   storageService,
+  type CardioSessionRecord,
   type MensurationRecord,
   type PhotoProgressionRecord,
   type SeanceEnregistree,
@@ -35,6 +36,7 @@ import { ProfileTab } from './components/ProfileTab';
 import { RoadmapTab } from './components/RoadmapTab';
 import { CalendarTab } from './components/CalendarTab';
 import { LiveWorkoutTab } from './components/LiveWorkoutTab';
+import { CardioTab } from './components/CardioTab';
 import { StatsTab } from './components/StatsTab';
 import {
   InstallDemoModal,
@@ -60,9 +62,15 @@ export default function App() {
   const { theme, toggleTheme } = useTheme();
   const [view, setView] = useState<ViewMode>('landing');
   const [activeTab, setActiveTab] = useState<TabKey>('profile');
+  const [workoutMode, setWorkoutMode] = useState<'musculation' | 'cardio'>(
+    'musculation'
+  );
   const [profile, setProfile] = useState<ProfilUtilisateur | null>(null);
   const [weighIns, setWeighIns] = useState<EntreePesee[]>([]);
   const [workouts, setWorkouts] = useState<SeanceEnregistree[]>([]);
+  const [cardioSessions, setCardioSessions] = useState<CardioSessionRecord[]>(
+    []
+  );
   const [plannedSessions, setPlannedSessions] = useState<SeancePlanifiee[]>([]);
   const [measurements, setMeasurements] = useState<MensurationRecord[]>([]);
   const [photos, setPhotos] = useState<PhotoProgressionRecord[]>([]);
@@ -106,12 +114,14 @@ export default function App() {
       const [
         loadedWeighIns,
         loadedWorkouts,
+        loadedCardio,
         loadedPlanned,
         loadedMeasurements,
         loadedPhotos,
       ] = await Promise.all([
         storageService.getWeighIns(),
         storageService.getWorkouts(),
+        storageService.getCardioSessions(),
         storageService.getPlannedSessions(),
         storageService.getMeasurements(),
         storageService.getProgressPhotos(),
@@ -120,6 +130,7 @@ export default function App() {
       setProfile(loadedProfile);
       setWeighIns(loadedWeighIns);
       setWorkouts(loadedWorkouts);
+      setCardioSessions(loadedCardio);
       setPlannedSessions(loadedPlanned);
       setMeasurements(loadedMeasurements);
       setPhotos(loadedPhotos);
@@ -194,9 +205,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleEnterApp = async (initialTab: TabKey = 'profile') => {
+  const handleEnterApp = async (
+    initialTab: TabKey = 'profile',
+    workoutSubMode?: 'musculation' | 'cardio'
+  ) => {
     if (!profile) {
       await refreshAll(true);
+    }
+    if (workoutSubMode) {
+      setWorkoutMode(workoutSubMode);
     }
     setActiveTab(initialTab);
     setView('app');
@@ -233,6 +250,11 @@ export default function App() {
     await refreshAll(true);
   };
 
+  const handleDeleteCardioSession = async (id: number) => {
+    await storageService.deleteCardioSession(id);
+    await refreshAll(true);
+  };
+
   const handleAddPlannedSession = async (
     session: Omit<SeancePlanifiee, 'id'>
   ) => {
@@ -259,6 +281,7 @@ export default function App() {
   const handleStartPlannedWorkout = (session: SeancePlanifiee) => {
     setActiveProgramDay(null);
     setActivePlannedSession(session);
+    setWorkoutMode('musculation');
     handleSelectTab('workout');
   };
 
@@ -283,6 +306,7 @@ export default function App() {
   const handleStartProgramDay = (day: JourProgramme) => {
     setActivePlannedSession(null);
     setActiveProgramDay(day);
+    setWorkoutMode('musculation');
     handleSelectTab('workout');
   };
 
@@ -484,6 +508,7 @@ export default function App() {
                 profile={profile}
                 plannedSessions={plannedSessions}
                 workouts={workouts}
+                cardioSessions={cardioSessions}
                 weighIns={weighIns}
                 onAddPlannedSession={handleAddPlannedSession}
                 onRescheduleSession={handleRescheduleSession}
@@ -492,22 +517,66 @@ export default function App() {
               />
             )}
             {activeTab === 'workout' && (
-              <LiveWorkoutTab
-                profile={profile}
-                activePlannedSession={activePlannedSession}
-                activeProgramDay={activeProgramDay}
-                onClearActivePlannedSession={() =>
-                  setActivePlannedSession(null)
-                }
-                onClearActiveProgramDay={() => setActiveProgramDay(null)}
-                onWorkoutSaved={() => refreshAll(true)}
-              />
+              <div className="space-y-4">
+                {/* Sélecteur segmenté fluide style iOS : Musculation | Course & Vélo */}
+                <div
+                  role="tablist"
+                  aria-label="Mode de séance"
+                  className="grid grid-cols-2 p-1 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={workoutMode === 'musculation'}
+                    onClick={() => setWorkoutMode('musculation')}
+                    className={`min-h-11 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer ${
+                      workoutMode === 'musculation'
+                        ? 'bg-[var(--bg-card)] text-[#4EE388] shadow-sm border border-[var(--border-subtle)]'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    Musculation
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={workoutMode === 'cardio'}
+                    onClick={() => setWorkoutMode('cardio')}
+                    className={`min-h-11 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer ${
+                      workoutMode === 'cardio'
+                        ? 'bg-[var(--bg-card)] text-[#4EE388] shadow-sm border border-[var(--border-subtle)]'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    Course & Vélo
+                  </button>
+                </div>
+
+                {workoutMode === 'musculation' ? (
+                  <LiveWorkoutTab
+                    profile={profile}
+                    activePlannedSession={activePlannedSession}
+                    activeProgramDay={activeProgramDay}
+                    onClearActivePlannedSession={() =>
+                      setActivePlannedSession(null)
+                    }
+                    onClearActiveProgramDay={() => setActiveProgramDay(null)}
+                    onWorkoutSaved={() => refreshAll(true)}
+                  />
+                ) : (
+                  <CardioTab
+                    profile={profile}
+                    onCardioSaved={() => refreshAll(true)}
+                  />
+                )}
+              </div>
             )}
             {activeTab === 'stats' && (
               <StatsTab
                 profile={profile}
                 weighIns={weighIns}
                 workouts={workouts}
+                cardioSessions={cardioSessions}
                 plannedSessions={plannedSessions}
                 measurements={measurements}
                 photos={photos}
@@ -515,6 +584,7 @@ export default function App() {
                 onDeleteWeighIn={handleDeleteWeighIn}
                 onApplyCalorieAdjustment={handleApplyCalorieAdjustment}
                 onDeleteWorkout={handleDeleteWorkout}
+                onDeleteCardioSession={handleDeleteCardioSession}
                 onAddMeasurement={handleAddMeasurement}
                 onDeleteMeasurement={handleDeleteMeasurement}
                 onAddPhoto={handleAddPhoto}
