@@ -6,7 +6,10 @@ import {
   Database,
   Download,
   Dumbbell,
+  Eye,
+  EyeOff,
   Flame,
+  KeyRound,
   LogOut,
   RotateCcw,
   Trash2,
@@ -100,6 +103,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const [draft, setDraft] = useState<ProfilUtilisateur>(profile);
   const [savedNotice, setSavedNotice] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showPin, setShowPin] = useState(false);
 
   useEffect(() => {
     setDraft(profile);
@@ -167,24 +171,58 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Bandeau Bienvenue Athlète + Changer d'athlète / Déconnexion */}
-      <section className="repzy-card p-4 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="min-w-0">
-          <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--accent)]">
-            Espace Athlète Local
-          </p>
-          <h1 className="text-xl font-black uppercase tracking-wide truncate">
-            Bienvenue, {profile.nom?.trim() || 'Athlète'}
-          </h1>
+      {/* Bandeau Bienvenue Athlète + PIN + Changer d'athlète / Déconnexion */}
+      <section className="repzy-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--accent)]">
+              Espace Athlète Local
+            </p>
+            <h1 className="text-lg font-extrabold tracking-tight truncate">
+              Bienvenue, {profile.nom?.trim() || 'Athlète'}
+            </h1>
+          </div>
+          <button
+            type="button"
+            onClick={onLogoutAthlete}
+            className="repzy-btn-secondary px-3 min-h-10 text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5 text-[var(--accent)]" />
+            Changer d’athlète
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onLogoutAthlete}
-          className="repzy-btn-secondary px-3 min-h-10 text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5 text-[var(--accent)]" />
-          Changer d’athlète
-        </button>
+
+        {profile.pinCode && (
+          <div className="pt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] font-medium">
+              <KeyRound className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Code PIN actuel :{' '}
+              <strong className="font-mono font-extrabold text-[var(--text-primary)] tracking-widest tabular-nums">
+                {showPin ? profile.pinCode : '••••'}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowPin((v) => !v)}
+              aria-label={
+                showPin ? 'Masquer le code PIN' : 'Afficher le code PIN'
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--text-primary)] hover:border-[var(--accent)] transition cursor-pointer"
+            >
+              {showPin ? (
+                <>
+                  <EyeOff className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Masquer
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Afficher
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Carte Marge de Progression sur le Tableau de Bord */}
@@ -659,19 +697,19 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           Toutes vos données restent sur votre appareil. Exportez une sauvegarde
           JSON à tout moment ou importez-la sur un autre téléphone.
         </p>
-        <div className="grid grid-cols-2 gap-2.5 pt-1">
+        <div className="space-y-2.5 pt-1">
           <button
             type="button"
             onClick={onExportJSON}
-            className="repzy-btn-secondary py-2.5 px-3 text-xs flex items-center justify-center gap-2 cursor-pointer"
+            className="repzy-btn-primary w-full py-3 px-4 text-xs flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Download className="w-4 h-4 text-[var(--accent)]" />
-            Exporter JSON
+            <Download className="w-4 h-4" />
+            Exporter ma sauvegarde (changement de téléphone)
           </button>
 
-          <label className="repzy-btn-secondary py-2.5 px-3 text-xs flex items-center justify-center gap-2 cursor-pointer">
+          <label className="repzy-btn-secondary w-full py-2.5 px-3 text-xs flex items-center justify-center gap-2 cursor-pointer">
             <Upload className="w-4 h-4 text-[var(--accent)]" />
-            Importer JSON
+            Importer une sauvegarde (.json)
             <input
               type="file"
               accept="application/json,.json"

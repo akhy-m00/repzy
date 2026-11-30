@@ -45,38 +45,6 @@ interface CardioTabProps {
 
 type GoalMode = 'libre' | 'distance' | 'duree';
 
-/**
- * Génère un petit fichier WAV PCM silencieux (1 seconde, 8 kHz, mono) en Data URI
- * pour activer la carte Media Session sur l'écran verrouillé sans fichier externe.
- */
-function createSilentWavDataUri(): string {
-  const sampleRate = 8000;
-  const numSamples = sampleRate;
-  const buffer = new ArrayBuffer(44 + numSamples);
-  const view = new DataView(buffer);
-  const writeStr = (offset: number, s: string) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
-  };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + numSamples, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate, true);
-  view.setUint16(32, 1, true);
-  view.setUint16(34, 8, true);
-  writeStr(36, 'data');
-  view.setUint32(40, numSamples, true);
-  for (let i = 0; i < numSamples; i++) view.setUint8(44 + i, 128); // silence 8-bit unsigned
-  let binary = '';
-  const bytes = new Uint8Array(buffer);
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return `data:audio/wav;base64,${btoa(binary)}`;
-}
-
 function playKmBeep(): void {
   try {
     const AudioCtx =
@@ -109,6 +77,20 @@ function speakFr(text: string): void {
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'fr-FR';
     utter.rate = 1.0;
+    utter.onend = () => {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    };
+    utter.onerror = () => {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    };
     window.speechSynthesis.speak(utter);
   } catch {
     // Ignore speech synthesis errors
@@ -159,7 +141,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({
   const [goalDistanceKm, setGoalDistanceKm] = useState<number>(5);
   const [goalDurationMin, setGoalDurationMin] = useState<number>(30);
   const [kmAlertEnabled, setKmAlertEnabled] = useState<boolean>(true);
-  const [voiceCoachEnabled, setVoiceCoachEnabled] = useState<boolean>(true);
+  const [voiceCoachEnabled, setVoiceCoachEnabled] = useState<boolean>(false);
   const [autoPauseEnabled, setAutoPauseEnabled] = useState<boolean>(true);
 
   // État GPS (calibrage Apple Forme / Strava)
@@ -203,11 +185,9 @@ export const CardioTab: React.FC<CardioTabProps> = ({
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const holdTimerRef = useRef<number | null>(null);
 
-  // Refs PiP & MediaSession
+  // Refs PiP (aucun flux audio ouvert pour ne jamais couper Spotify / Apple Music)
   const pipCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
-  const silentAudioRef = useRef<HTMLAudioElement | null>(null);
-  const silentWavUri = useMemo(() => createSilentWavDataUri(), []);
 
   const activityMeta = CARDIO_ACTIVITIES[activity];
   const isManual = !activityMeta.usesGps || manualFallback;
@@ -473,52 +453,6 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     };
   }, [isRunning, oledMode]);
 
-  // Mode 3 : Media Session API (carte Live sur écran verrouillé iPhone 12+ & Android)
-  useEffect(() => {
-    if (!isRunning) {
-      try {
-        silentAudioRef.current?.pause();
-      } catch {
-        // Ignore
-      }
-      return;
-    }
-
-    const updateMediaSession = () => {
-      try {
-        if (!('mediaSession' in navigator)) return;
-        const primaryMetric =
-          activityMeta.primaryMetric === 'speed'
-            ? `${avgSpeedKmh.toFixed(1)} km/h`
-            : `Allure ${avgPaceFormatted}`;
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: `${distanceKm.toFixed(2)} km • ${formatCardioDuration(elapsedSeconds, false)}`,
-          artist: `REPZY • ${primaryMetric}`,
-          album: activityMeta.label,
-          artwork: [
-            { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
-            { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
-          ],
-        });
-        navigator.mediaSession.playbackState = isPaused ? 'paused' : 'playing';
-      } catch {
-        // Ignore on unsupported browsers
-      }
-    };
-
-    updateMediaSession();
-    const timer = window.setInterval(updateMediaSession, 2000);
-    return () => window.clearInterval(timer);
-  }, [
-    isRunning,
-    isPaused,
-    distanceKm,
-    elapsedSeconds,
-    avgPaceFormatted,
-    avgSpeedKmh,
-    activityMeta,
-  ]);
-
   // Mode 2 : Redessine le canvas PiP chaque seconde
   useEffect(() => {
     if (!isRunning) return;
@@ -573,7 +507,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     activityMeta,
   ]);
 
-  // Handlers Play/Pause MediaSession
+  // Pause / Reprise (sans toucher au focus audio du téléphone)
   const handleTogglePause = useCallback(() => {
     setIsPaused((prev) => {
       if (!prev) {
@@ -596,20 +530,6 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     });
   }, []);
 
-  useEffect(() => {
-    try {
-      if (!('mediaSession' in navigator)) return;
-      navigator.mediaSession.setActionHandler('play', () => {
-        if (isPaused) handleTogglePause();
-      });
-      navigator.mediaSession.setActionHandler('pause', () => {
-        if (!isPaused) handleTogglePause();
-      });
-    } catch {
-      // Ignore
-    }
-  }, [isPaused, handleTogglePause]);
-
   const handleStartRun = () => {
     const now = Date.now();
     setStartedAtISO(new Date(now).toISOString());
@@ -629,16 +549,6 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     lastSplitTimeRef.current = 0;
     setIsPaused(false);
     setIsRunning(true);
-
-    // Démarre la piste audio silencieuse (activation Media Session écran verrouillé)
-    try {
-      if (silentAudioRef.current) {
-        silentAudioRef.current.volume = 0.01;
-        void silentAudioRef.current.play().catch(() => {});
-      }
-    } catch {
-      // Ignore
-    }
 
     if (voiceCoachEnabled) {
       speakFr(`Sortie ${activityMeta.label} démarrée. Bon entraînement.`);
@@ -722,12 +632,6 @@ export const CardioTab: React.FC<CardioTabProps> = ({
       // Ignore
     }
 
-    try {
-      silentAudioRef.current?.pause();
-    } catch {
-      // Ignore
-    }
-
     await storageService.saveCardioSession(record);
     await onCardioSaved();
 
@@ -801,7 +705,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Éléments cachés pour PiP et Media Session */}
+      {/* Éléments cachés pour PiP (muet, sans prise de focus audio) */}
       <canvas
         ref={pipCanvasRef}
         width={360}
@@ -813,13 +717,6 @@ export const CardioTab: React.FC<CardioTabProps> = ({
         ref={pipVideoRef}
         playsInline
         muted
-        className="hidden"
-        aria-hidden="true"
-      />
-      <audio
-        ref={silentAudioRef}
-        src={silentWavUri}
-        loop
         className="hidden"
         aria-hidden="true"
       />
@@ -1024,15 +921,14 @@ export const CardioTab: React.FC<CardioTabProps> = ({
             </div>
           </section>
 
-          {/* Astuce mobile compatible iPhone 12+ et Android */}
+          {/* Astuce mobile compatible musique (Spotify, Apple Music) */}
           <div className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex items-start gap-2.5 text-xs text-[var(--text-secondary)] leading-relaxed">
             <Info className="w-4 h-4 text-[#4EE388] shrink-0 mt-0.5" />
             <span>
-              <strong>Astuce mobile :</strong> garde l’écran ouvert en{' '}
-              <strong>Mode Compteur OLED</strong> (brassard/vélo) ou active le{' '}
-              <strong>Mini-écran flottant</strong> pour un suivi GPS continu ;
-              sur écran verrouillé, retrouve tes km et ton temps dans le lecteur
-              multimédia.
+              <strong>Musique sans coupure :</strong> Spotify, Apple Music et
+              YouTube Music continuent sans interruption pendant toute ta
+              course. Le chronomètre reste 100 % exact même si tu changes de
+              morceau.
             </span>
           </div>
 

@@ -30,6 +30,8 @@ export interface ProfilUtilisateur {
   nom: string;
   prenom?: string;
   nomFamille?: string;
+  pinCode?: string;
+  athleteKey?: string;
   sexe: Sexe;
   age: number;
   tailleCm: number;

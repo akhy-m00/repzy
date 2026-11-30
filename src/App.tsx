@@ -29,6 +29,8 @@ import {
   type SeancePlanifiee,
 } from './services/storageService';
 import { useTheme } from './hooks/useTheme';
+import { useIsStandalonePWA } from './hooks/useIsStandalonePWA';
+import { verifyAthleteCredentials } from './lib/athleteAuth';
 import { RepzyLogo } from './components/RepzyLogo';
 import { AthleteLoginScreen } from './components/AthleteLoginScreen';
 import { LandingPage } from './components/LandingPage';
@@ -87,13 +89,7 @@ export default function App() {
   const [installModalOpen, setInstallModalOpen] = useState<boolean>(false);
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
-  const [isStandalone, setIsStandalone] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return (
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (navigator as Navigator & { standalone?: boolean }).standalone === true
-    );
-  });
+  const isStandalone = useIsStandalonePWA();
 
   const personalizedName = hasPersonalizedName(profile)
     ? profile!.nom.trim()
@@ -191,7 +187,6 @@ export default function App() {
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
     const onAppInstalled = () => {
-      setIsStandalone(true);
       setDeferredPrompt(null);
       setInstallModalOpen(false);
     };
@@ -213,7 +208,6 @@ export default function App() {
       await deferredPrompt.prompt();
       const choice = await deferredPrompt.userChoice;
       if (choice.outcome === 'accepted') {
-        setIsStandalone(true);
         setInstallModalOpen(false);
       }
       setDeferredPrompt(null);
@@ -222,47 +216,72 @@ export default function App() {
     }
   };
 
-  const handleAthleteLogin = async (firstName: string, lastName: string) => {
+  const handleAthleteLogin = async (
+    firstName: string,
+    lastName: string,
+    pin: string
+  ): Promise<string | null> => {
     const cleanFirst = firstName.trim();
     const cleanLast = lastName.trim();
     const fullName = `${cleanFirst} ${cleanLast}`.trim();
+
+    let existing: ProfilUtilisateur | null = profile;
     try {
-      const existing = await storageService.getProfile();
-      const nextProfile: ProfilUtilisateur = existing
-        ? {
-            ...existing,
-            nom: fullName,
-            prenom: cleanFirst,
-            nomFamille: cleanLast,
-          }
-        : {
-            ...createDefaultProfile(fullName),
-            prenom: cleanFirst,
-            nomFamille: cleanLast,
-          };
-      await storageService.saveProfile(nextProfile);
-      setProfile(nextProfile);
+      existing = await storageService.getProfile();
     } catch {
-      setProfile((prev) =>
-        prev
-          ? { ...prev, nom: fullName, prenom: cleanFirst, nomFamille: cleanLast }
-          : {
-              ...createDefaultProfile(fullName),
-              prenom: cleanFirst,
-              nomFamille: cleanLast,
-            }
-      );
+      // Fallback sur le profil mémoire
     }
+
+    const check = verifyAthleteCredentials(existing, cleanFirst, cleanLast, pin);
+    if (!check.ok) {
+      return check.error ?? 'Prénom, nom ou code PIN incorrect.';
+    }
+
+    const nextProfile: ProfilUtilisateur = existing
+      ? {
+          ...existing,
+          nom: fullName,
+          prenom: cleanFirst,
+          nomFamille: cleanLast,
+          pinCode: pin,
+          athleteKey: check.athleteKey,
+        }
+      : {
+          ...createDefaultProfile(fullName),
+          prenom: cleanFirst,
+          nomFamille: cleanLast,
+          pinCode: pin,
+          athleteKey: check.athleteKey,
+        };
+
+    try {
+      await storageService.saveProfile(nextProfile);
+    } catch {
+      // Fallback mémoire
+    }
+    setProfile(nextProfile);
     setActiveTab('profile');
     setView('app');
     showToast(`Bienvenue, ${fullName} !`);
+    return null;
   };
 
-  const handleContinueExistingAthlete = async () => {
-    if (!profile) {
+  const handleImportBackupFromLogin = async (
+    file: File
+  ): Promise<string | null> => {
+    try {
+      const content = await file.text();
+      await storageService.importFromJSON(content);
       await refreshAll(true);
+      setActiveTab('profile');
+      setView('app');
+      showToast('Sauvegarde restaurée avec succès !');
+      return null;
+    } catch (err) {
+      return err instanceof Error
+        ? err.message
+        : 'Impossible de lire ce fichier de sauvegarde JSON.';
     }
-    setView('app');
   };
 
   const handleLogoutAthlete = () => {
@@ -486,10 +505,9 @@ export default function App() {
       <AthleteLoginScreen
         existingFirstName={athleteFirstName}
         existingLastName={athleteLastName}
+        hasProtectedProfile={Boolean(profile?.pinCode)}
         onLogin={handleAthleteLogin}
-        onContinueExisting={
-          personalizedName ? () => void handleContinueExistingAthlete() : undefined
-        }
+        onImportBackup={handleImportBackupFromLogin}
       />
     );
   }
@@ -501,6 +519,7 @@ export default function App() {
           theme={theme}
           onToggleTheme={toggleTheme}
           userName={personalizedName}
+          isStandalone={isStandalone}
           onSaveFirstName={handleSaveFirstName}
           onOpenInstallModal={() => setInstallModalOpen(true)}
           onEnterApp={handleEnterApp}
@@ -557,16 +576,18 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setInstallModalOpen(true)}
-                aria-label="Télécharger l'application REPZY"
-                title="Télécharger l'app"
-                className="min-h-11 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)] hover:border-[var(--accent)] transition cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span className="hidden sm:inline">Télécharger l’app</span>
-              </button>
+              {!isStandalone && (
+                <button
+                  type="button"
+                  onClick={() => setInstallModalOpen(true)}
+                  aria-label="Télécharger l'application REPZY"
+                  title="Télécharger l'app"
+                  className="min-h-11 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)] hover:border-[var(--accent)] transition cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span className="hidden sm:inline">Télécharger l’app</span>
+                </button>
+              )}
 
               <button
                 type="button"

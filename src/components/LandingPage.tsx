@@ -38,6 +38,7 @@ interface LandingPageProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   userName: string | null;
+  isStandalone?: boolean;
   onSaveFirstName: (firstName: string) => Promise<void>;
   onOpenInstallModal: () => void;
   onEnterApp: (
@@ -163,6 +164,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   theme,
   onToggleTheme,
   userName,
+  isStandalone = false,
   onSaveFirstName,
   onOpenInstallModal,
   onEnterApp,
@@ -224,15 +226,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenInstallModal}
-              className="repzy-btn-secondary px-3 text-xs inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span className="hidden xs:inline sm:inline">Télécharger l’app</span>
-              <span className="sm:hidden">App</span>
-            </button>
+            {!isStandalone && (
+              <button
+                type="button"
+                onClick={onOpenInstallModal}
+                className="repzy-btn-secondary px-3 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span className="hidden xs:inline sm:inline">
+                  Télécharger l’app
+                </span>
+                <span className="sm:hidden">App</span>
+              </button>
+            )}
 
             {userName && (
               <button

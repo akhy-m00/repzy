@@ -39,6 +39,13 @@ import {
 } from './cardioEngine';
 import { computeProgressionMargin } from './progressionMarginEngine';
 import {
+  generateAthleteKey,
+  isValidPin4,
+  sanitizePinInput,
+  verifyAthleteCredentials,
+} from './athleteAuth';
+import { detectStandalonePWA } from '../hooks/useIsStandalonePWA';
+import {
   createDefaultProfile,
   isProfileComplete,
   type CardioSessionRecord,
@@ -1272,6 +1279,80 @@ describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () 
 
     expect(tracker.getIsAutoPaused()).toBe(false);
     expect(tracker.getTotalDistanceKm()).toBeGreaterThan(distBeforePause + 0.045);
+  });
+});
+
+describe('REPZY — Authentification PIN 4 Chiffres & Détection Mode PWA Standalone', () => {
+  it('Scénario 30 : Validation PIN à 4 chiffres, identifiant athlète déterministe et vérification stricte', () => {
+    // Validation stricte du format PIN à 4 chiffres
+    expect(isValidPin4('2026')).toBe(true);
+    expect(isValidPin4('0000')).toBe(true);
+    expect(isValidPin4('123')).toBe(false);
+    expect(isValidPin4('12345')).toBe(false);
+    expect(isValidPin4('12a4')).toBe(false);
+    expect(sanitizePinInput('12ab3456')).toBe('1234');
+
+    // Génération déterministe insensible à la casse et aux accents
+    const key1 = generateAthleteKey('El Hadji Mor', 'Ndiaye', '2026');
+    const key2 = generateAthleteKey('  él hadji mor ', 'NDIAYE', '2026');
+    const keyDiffPin = generateAthleteKey('El Hadji Mor', 'Ndiaye', '9999');
+    expect(key1).toBe(key2);
+    expect(key1).not.toBe(keyDiffPin);
+    expect(key1.startsWith('repzy_')).toBe(true);
+
+    // Création initiale sans profil existant -> acceptée
+    const firstLogin = verifyAthleteCredentials(null, 'El Hadji Mor', 'Ndiaye', '2026');
+    expect(firstLogin.ok).toBe(true);
+    expect(firstLogin.athleteKey).toBe(key1);
+
+    // Profil enregistré protégé par PIN
+    const stored: ProfilUtilisateur = {
+      ...createDefaultProfile('El Hadji Mor Ndiaye'),
+      prenom: 'El Hadji Mor',
+      nomFamille: 'Ndiaye',
+      pinCode: '2026',
+      athleteKey: key1,
+    };
+
+    // Connexion valide
+    const okLogin = verifyAthleteCredentials(stored, 'el hadji mor', 'ndiaye', '2026');
+    expect(okLogin.ok).toBe(true);
+
+    // Mauvais PIN -> rejeté avec message clair
+    const wrongPin = verifyAthleteCredentials(stored, 'El Hadji Mor', 'Ndiaye', '1111');
+    expect(wrongPin.ok).toBe(false);
+    expect(wrongPin.error).toContain('incorrect');
+
+    // Mauvais nom -> rejeté
+    const wrongName = verifyAthleteCredentials(stored, 'Autre', 'Ndiaye', '2026');
+    expect(wrongName.ok).toBe(false);
+  });
+
+  it('Scénario 31 : Détection du mode PWA standalone (Android/Desktop matchMedia & iOS navigator.standalone)', () => {
+    // 1. Navigateur classique -> false
+    const webWin = {
+      matchMedia: () => ({ matches: false }) as unknown as MediaQueryList,
+      navigator: { standalone: false } as unknown as Navigator,
+    };
+    expect(detectStandalonePWA(webWin)).toBe(false);
+
+    // 2. PWA installée via display-mode: standalone (Android / Desktop) -> true
+    const androidPwaWin = {
+      matchMedia: (query: string) =>
+        ({ matches: query === '(display-mode: standalone)' }) as unknown as MediaQueryList,
+      navigator: {} as unknown as Navigator,
+    };
+    expect(detectStandalonePWA(androidPwaWin)).toBe(true);
+
+    // 3. PWA installée sur iPhone Safari (navigator.standalone === true) -> true
+    const iosPwaWin = {
+      matchMedia: () => ({ matches: false }) as unknown as MediaQueryList,
+      navigator: { standalone: true } as unknown as Navigator,
+    };
+    expect(detectStandalonePWA(iosPwaWin)).toBe(true);
+
+    // 4. Environnement SSR / null -> false
+    expect(detectStandalonePWA(null)).toBe(false);
   });
 });
 
