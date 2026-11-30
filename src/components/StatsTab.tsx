@@ -4,7 +4,6 @@ import {
   Award,
   ChevronLeft,
   ChevronRight,
-  Dumbbell,
   FileDown,
   Flame,
   Lock,
@@ -33,10 +32,8 @@ import type {
   SeanceEnregistree,
   SeancePlanifiee,
 } from '../services/storageService';
-import { CARDIO_ACTIVITIES, formatCardioDuration } from '../lib/cardioEngine';
 import { BodyTrackingSection } from './BodyTrackingSection';
-import { ExerciseLabel } from './ExerciseLabel';
-import { TermHint } from './TermHint';
+import { UnifiedHistorySection } from './UnifiedHistorySection';
 
 interface StatsTabProps {
   profile: ProfilUtilisateur;
@@ -105,14 +102,6 @@ export const StatsTab: React.FC<StatsTabProps> = ({
     [reportWeekStart, profile, plannedSessions, workouts, weighIns, cardioSessions]
   );
 
-  const totalCardioKmAllTime = useMemo(
-    () =>
-      Math.round(
-        cardioSessions.reduce((sum, c) => sum + c.distanceKm, 0) * 100
-      ) / 100,
-    [cardioSessions]
-  );
-
   const badgesSummary = useMemo(
     () =>
       computeStreaksAndBadges({
@@ -171,11 +160,6 @@ export const StatsTab: React.FC<StatsTabProps> = ({
 
     return { width, height, points, polyline, targetY, minW, maxW };
   }, [weighIns, profile.poidsCibleKg]);
-
-  const totalVolumeAllTime = useMemo(
-    () => workouts.reduce((sum, w) => sum + w.volumeTotalKg, 0),
-    [workouts]
-  );
 
   return (
     <div className="space-y-5">
@@ -547,136 +531,13 @@ export const StatsTab: React.FC<StatsTabProps> = ({
         onDeletePhoto={onDeletePhoto}
       />
 
-      {/* Historique des Sorties Course & Vélo */}
-      <section className="repzy-card p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[var(--accent)]" />
-            Course & Vélo ({cardioSessions.length})
-          </h3>
-          <span className="text-xs font-bold text-[var(--accent)] tabular-nums">
-            Semaine : {weeklyReport.cardioTotalKm.toFixed(2)} km · Total :{' '}
-            {totalCardioKmAllTime.toFixed(2)} km
-          </span>
-        </div>
-
-        {cardioSessions.length === 0 ? (
-          <p className="text-xs text-[var(--text-secondary)] py-3 text-center">
-            Aucune sortie cardio enregistrée. Bascule sur « Course & Vélo » dans
-            l’onglet Séance pour démarrer un suivi GPS.
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {cardioSessions.map((c) => (
-              <div
-                key={c.id}
-                className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs tabular-nums"
-              >
-                <div>
-                  <p className="font-bold">
-                    {CARDIO_ACTIVITIES[c.activity].label} ·{' '}
-                    <span className="text-[var(--accent)]">
-                      {c.distanceKm.toFixed(2)} km
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-[var(--text-secondary)]">
-                    {c.dateISO} · {formatCardioDuration(c.durationSeconds, false)}{' '}
-                    ·{' '}
-                    {c.activity === 'velo_exterieur'
-                      ? `${c.avgSpeedKmh} km/h`
-                      : c.avgPaceFormatted}{' '}
-                    · {c.caloriesKcal} kcal
-                  </p>
-                </div>
-                {c.id !== undefined && (
-                  <button
-                    type="button"
-                    onClick={() => onDeleteCardioSession(c.id!)}
-                    aria-label="Supprimer cette sortie cardio"
-                    className="text-[var(--text-muted)] hover:text-[var(--danger)] p-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Historique des Séances & Volumes */}
-      <section className="repzy-card p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold flex items-center gap-2">
-            <Dumbbell className="w-4 h-4 text-[var(--accent)]" />
-            Séances Enregistrées ({workouts.length})
-          </h3>
-          <span className="text-xs font-bold text-[var(--accent)] tabular-nums">
-            <TermHint
-              term="Volume total"
-              label="Volume"
-              showParenthesis={false}
-            />{' '}
-            : {totalVolumeAllTime.toLocaleString('fr-FR')} kg
-          </span>
-        </div>
-
-        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
-          <TermHint term="1RM" />
-          <TermHint term="Surcharge progressive" />
-        </div>
-
-        {workouts.length === 0 ? (
-          <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] text-center">
-            Aucune séance enregistrée pour le moment — lance ta première séance
-            dans l’onglet « Séance » pour démarrer ton suivi.
-          </div>
-        ) : (
-          <div className="space-y-2.5">
-            {workouts.map((workout) => (
-              <div
-                key={workout.id}
-                className="p-3.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-2"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h4 className="text-sm font-bold">{workout.programmeNom}</h4>
-                    <p className="text-[11px] text-[var(--text-secondary)] tabular-nums">
-                      {workout.dateISO} · {workout.dureeMinutes} min · Volume{' '}
-                      <strong className="text-[var(--accent)]">
-                        {workout.volumeTotalKg} kg
-                      </strong>
-                    </p>
-                  </div>
-                  {workout.id !== undefined && (
-                    <button
-                      type="button"
-                      onClick={() => onDeleteWorkout(workout.id!)}
-                      aria-label="Supprimer cette séance"
-                      className="text-[var(--text-muted)] hover:text-[var(--danger)] p-1 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {workout.exercices.map((ex) => (
-                    <ExerciseLabel
-                      key={ex.exerciceId}
-                      name={ex.nom}
-                      variant="pill"
-                      metaSuffix={
-                        ex.meilleur1RM > 0 ? `· 1RM ${ex.meilleur1RM} kg` : undefined
-                      }
-                    />
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      {/* Historique Unifié 100 % Hors-Ligne (Musculation + Course & Vélo) */}
+      <UnifiedHistorySection
+        workouts={workouts}
+        cardioSessions={cardioSessions}
+        onDeleteWorkout={onDeleteWorkout}
+        onDeleteCardioSession={onDeleteCardioSession}
+      />
     </div>
   );
 };

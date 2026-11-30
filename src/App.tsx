@@ -529,6 +529,8 @@ export default function App() {
                 onRescheduleSession={handleRescheduleSession}
                 onDeletePlannedSession={handleDeletePlannedSession}
                 onStartPlannedWorkout={handleStartPlannedWorkout}
+                onDeleteWorkout={handleDeleteWorkout}
+                onDeleteCardioSession={handleDeleteCardioSession}
               />
             )}
             {activeTab === 'workout' && (

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   FileDown,
+  History,
   Play,
   Plus,
   Trash2,
@@ -27,6 +28,7 @@ import type {
   SeancePlanifiee,
 } from '../services/storageService';
 import { CARDIO_ACTIVITIES, formatCardioDuration } from '../lib/cardioEngine';
+import { UnifiedHistorySection } from './UnifiedHistorySection';
 
 interface CalendarTabProps {
   profile: ProfilUtilisateur;
@@ -42,6 +44,8 @@ interface CalendarTabProps {
   ) => Promise<void>;
   onDeletePlannedSession: (id: number) => Promise<void>;
   onStartPlannedWorkout: (session: SeancePlanifiee) => void;
+  onDeleteWorkout?: (id: number) => Promise<void>;
+  onDeleteCardioSession?: (id: number) => Promise<void>;
 }
 
 function formatDateFrDayMonth(dateISO: string): string {
@@ -78,7 +82,13 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   onRescheduleSession,
   onDeletePlannedSession,
   onStartPlannedWorkout,
+  onDeleteWorkout,
+  onDeleteCardioSession,
 }) => {
+  const [calendarSubView, setCalendarSubView] = useState<'week' | 'history'>(
+    'week'
+  );
+  const totalArchivedActivities = workouts.length + cardioSessions.length;
   const todayISO = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const currentMondayISO = useMemo(() => getMondayISO(todayISO), [todayISO]);
 
@@ -154,7 +164,52 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* En-tête de navigation de semaine + Export PDF */}
+      {/* Sélecteur segmenté : Semaine | Historique Hors-Ligne */}
+      <div
+        role="tablist"
+        aria-label="Vue du calendrier"
+        className="grid grid-cols-2 p-1 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={calendarSubView === 'week'}
+          onClick={() => setCalendarSubView('week')}
+          className={`min-h-11 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            calendarSubView === 'week'
+              ? 'bg-[var(--bg-card)] text-[var(--accent)] shadow-sm border border-[var(--border-subtle)]'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <CalendarIcon className="w-4 h-4" />
+          Semaine
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={calendarSubView === 'history'}
+          onClick={() => setCalendarSubView('history')}
+          className={`min-h-11 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer tabular-nums ${
+            calendarSubView === 'history'
+              ? 'bg-[var(--bg-card)] text-[var(--accent)] shadow-sm border border-[var(--border-subtle)]'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <History className="w-4 h-4" />
+          Historique ({totalArchivedActivities})
+        </button>
+      </div>
+
+      {calendarSubView === 'history' ? (
+        <UnifiedHistorySection
+          workouts={workouts}
+          cardioSessions={cardioSessions}
+          onDeleteWorkout={onDeleteWorkout}
+          onDeleteCardioSession={onDeleteCardioSession}
+        />
+      ) : (
+        <>
+          {/* En-tête de navigation de semaine + Export PDF */}
       <section className="repzy-card p-4 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <button
@@ -568,6 +623,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
           );
         })}
       </div>
+        </>
+      )}
     </div>
   );
 };
