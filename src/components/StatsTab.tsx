@@ -4,6 +4,7 @@ import {
   Award,
   ChevronLeft,
   ChevronRight,
+  Dumbbell,
   FileDown,
   Flame,
   Lock,
@@ -32,6 +33,7 @@ import type {
   SeanceEnregistree,
   SeancePlanifiee,
 } from '../services/storageService';
+import { CARDIO_ACTIVITIES, formatCardioDuration } from '../lib/cardioEngine';
 import { BodyTrackingSection } from './BodyTrackingSection';
 import { ProgressionMarginCard } from './ProgressionMarginCard';
 import { UnifiedHistorySection } from './UnifiedHistorySection';
@@ -73,6 +75,9 @@ export const StatsTab: React.FC<StatsTabProps> = ({
   onAddPhoto,
   onDeletePhoto,
 }) => {
+  const [statsSubTab, setStatsSubTab] = useState<'progression' | 'body'>(
+    'progression'
+  );
   const [dateISO, setDateISO] = useState<string>(() =>
     new Date().toISOString().slice(0, 10)
   );
@@ -162,114 +167,214 @@ export const StatsTab: React.FC<StatsTabProps> = ({
     return { width, height, points, polyline, targetY, minW, maxW };
   }, [weighIns, profile.poidsCibleKg]);
 
+  const weekActivities = useMemo(() => {
+    const start = weeklyReport.weekStartISO;
+    const end = weeklyReport.weekEndISO;
+    const list: Array<{
+      key: string;
+      kind: 'strength' | 'cardio';
+      dateISO: string;
+      title: string;
+      meta: string;
+    }> = [];
+
+    for (const w of workouts) {
+      if (w.dateISO >= start && w.dateISO <= end) {
+        list.push({
+          key: `w-${w.id ?? w.horodatageISO}`,
+          kind: 'strength',
+          dateISO: w.dateISO,
+          title: w.programmeNom,
+          meta: `${w.dureeMinutes} min · ${w.volumeTotalKg.toLocaleString('fr-FR')} kg`,
+        });
+      }
+    }
+    for (const c of cardioSessions) {
+      if (c.dateISO >= start && c.dateISO <= end) {
+        list.push({
+          key: `c-${c.id ?? c.endedAt}`,
+          kind: 'cardio',
+          dateISO: c.dateISO,
+          title: CARDIO_ACTIVITIES[c.activity].label,
+          meta: `${c.distanceKm.toFixed(2)} km · ${formatCardioDuration(c.durationSeconds, false)}`,
+        });
+      }
+    }
+
+    return list.sort((a, b) => b.dateISO.localeCompare(a.dateISO));
+  }, [workouts, cardioSessions, weeklyReport.weekStartISO, weeklyReport.weekEndISO]);
+
+  const weeklyStrengthVolumeKg = useMemo(() => {
+    const start = weeklyReport.weekStartISO;
+    const end = weeklyReport.weekEndISO;
+    return workouts
+      .filter((w) => w.dateISO >= start && w.dateISO <= end)
+      .reduce((sum, w) => sum + w.volumeTotalKg, 0);
+  }, [workouts, weeklyReport.weekStartISO, weeklyReport.weekEndISO]);
+
   return (
-    <div className="space-y-5">
-      {/* Carte Marge de Progression (Jour 1 vs Aujourd'hui) */}
-      <ProgressionMarginCard
-        profile={profile}
-        workouts={workouts}
-        cardioSessions={cardioSessions}
-        plannedSessions={plannedSessions}
-        weighIns={weighIns}
-      />
-
-      {/* Carte Bilan Hebdomadaire & Diagnostic Honnête + Export PDF */}
-      <section className="repzy-card p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <p className="text-[11px] uppercase tracking-wider font-semibold text-[var(--text-secondary)]">
-              Diagnostic Honnête Hebdomadaire
-            </p>
-            <h2 className="text-sm font-extrabold tabular-nums mt-0.5">
-              Semaine du {weeklyReport.weekStartISO} au {weeklyReport.weekEndISO}
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setReportWeekStart((w) => addDaysISO(w, -7))}
-              aria-label="Semaine précédente"
-              className="repzy-btn-secondary p-1.5 cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setReportWeekStart((w) => addDaysISO(w, 7))}
-              aria-label="Semaine suivante"
-              className="repzy-btn-secondary p-1.5 cursor-pointer"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span
-            className={`text-xs font-extrabold px-3 py-1 rounded-full ${
-              weeklyReport.verdict === 'sur_la_bonne_voie'
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : weeklyReport.verdict === 'regression'
-                  ? 'bg-[var(--danger)]/15 text-[var(--danger)]'
-                  : 'bg-[var(--warning)]/15 text-[var(--warning)]'
-            }`}
-          >
-            {weeklyReport.verdictTitre}
-          </span>
-          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-            Discipline :{' '}
-            <strong>
-              {weeklyReport.plannedRepsTotal > 0
-                ? `${weeklyReport.disciplineRatePct}%`
-                : '—'}
-            </strong>{' '}
-            · {weeklyReport.tempsTotalSalleMinutes} min en salle
-          </span>
-        </div>
-
-        <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-          {weeklyReport.verdictResume}
-        </p>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-          <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-1">
-            <p className="font-bold text-[var(--accent)]">Points forts réels</p>
-            {weeklyReport.pointsForts.map((pt, i) => (
-              <p key={i} className="text-[var(--text-secondary)] leading-snug">
-                • {pt}
-              </p>
-            ))}
-          </div>
-          <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-1">
-            <p className="font-bold text-[var(--warning)]">
-              À corriger dès lundi
-            </p>
-            {weeklyReport.pointsACorriger.map((pt, i) => (
-              <p key={i} className="text-[var(--text-secondary)] leading-snug">
-                • {pt}
-              </p>
-            ))}
-          </div>
-        </div>
-
+    <div className="space-y-4">
+      {/* Sous-onglets simples tout en haut : Progression & Semaine | Poids & Mesures */}
+      <div
+        role="tablist"
+        aria-label="Sections Statistiques"
+        className="grid grid-cols-2 p-1 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
+      >
         <button
           type="button"
-          onClick={() => {
-            void downloadWeeklyReportPDF(
-              weeklyReport,
-              profile,
-              badgesSummary
-            ).catch(() => {});
-          }}
-          className="repzy-btn-primary w-full py-3 text-xs flex items-center justify-center gap-2 cursor-pointer"
+          role="tab"
+          aria-selected={statsSubTab === 'progression'}
+          onClick={() => setStatsSubTab('progression')}
+          className={`min-h-11 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer ${
+            statsSubTab === 'progression'
+              ? 'bg-[var(--bg-card)] text-[var(--accent)] shadow-sm border border-[var(--border-subtle)]'
+              : 'text-[var(--text-secondary)]'
+          }`}
         >
-          <FileDown className="w-4 h-4" />
-          Télécharger mon Bilan PDF de la semaine
+          Progression &amp; Semaine
         </button>
-      </section>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={statsSubTab === 'body'}
+          onClick={() => setStatsSubTab('body')}
+          className={`min-h-11 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer ${
+            statsSubTab === 'body'
+              ? 'bg-[var(--bg-card)] text-[var(--accent)] shadow-sm border border-[var(--border-subtle)]'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          Poids &amp; Mesures
+        </button>
+      </div>
 
-      {/* Carte Séries de Régularité (Streaks) & 6 Badges de Discipline */}
+      {statsSubTab === 'progression' ? (
+        <div className="space-y-4">
+          {/* 1. CETTE SEMAINE (Lundi -> Dimanche) */}
+          <section className="repzy-card p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--accent)]">
+                  Cette semaine (Lundi → Dimanche)
+                </p>
+                <h2 className="text-sm sm:text-base font-extrabold tabular-nums mt-0.5 truncate">
+                  {weeklyReport.weekStartISO} au {weeklyReport.weekEndISO}
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setReportWeekStart((w) => addDaysISO(w, -7))}
+                  aria-label="Semaine précédente"
+                  className="repzy-btn-secondary p-1.5 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportWeekStart((w) => addDaysISO(w, 7))}
+                  aria-label="Semaine suivante"
+                  className="repzy-btn-secondary p-1.5 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* 3 compteurs simples de la semaine */}
+            <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0">
+                <span className="text-[10px] uppercase text-[var(--text-secondary)] block truncate">
+                  Séances
+                </span>
+                <strong className="text-lg font-extrabold block mt-0.5">
+                  {weekActivities.length}
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0">
+                <span className="text-[10px] uppercase text-[var(--text-secondary)] block truncate">
+                  Volume
+                </span>
+                <strong className="text-lg font-extrabold text-[var(--accent)] block mt-0.5 truncate">
+                  {weeklyStrengthVolumeKg.toLocaleString('fr-FR')} kg
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0">
+                <span className="text-[10px] uppercase text-[var(--text-secondary)] block truncate">
+                  Cardio
+                </span>
+                <strong className="text-lg font-extrabold text-[var(--accent)] block mt-0.5 truncate">
+                  {weeklyReport.cardioTotalKm.toFixed(2)} km
+                </strong>
+              </div>
+            </div>
+
+            {/* Liste chronologique de ce qui a été fait cette semaine */}
+            {weekActivities.length === 0 ? (
+              <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] text-center">
+                Aucune activité enregistrée cette semaine — lance ta prochaine
+                séance dans l’onglet « Séance ».
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {weekActivities.map((item) => (
+                  <div
+                    key={item.key}
+                    className="px-3 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs tabular-nums"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {item.kind === 'strength' ? (
+                        <Dumbbell className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      ) : (
+                        <Activity className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      )}
+                      <span className="font-bold truncate">{item.title}</span>
+                    </div>
+                    <span className="text-[11px] text-[var(--text-secondary)] shrink-0">
+                      {item.dateISO.slice(5)} · {item.meta}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                void downloadWeeklyReportPDF(
+                  weeklyReport,
+                  profile,
+                  badgesSummary
+                ).catch(() => {});
+              }}
+              className="repzy-btn-secondary w-full py-2.5 text-xs flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <FileDown className="w-4 h-4 text-[var(--accent)]" />
+              Télécharger mon Bilan PDF de la semaine
+            </button>
+          </section>
+
+          {/* 2. MA MARGE DE PROGRESSION (Jour 1 vs Aujourd'hui) */}
+          <ProgressionMarginCard
+            profile={profile}
+            workouts={workouts}
+            cardioSessions={cardioSessions}
+            plannedSessions={plannedSessions}
+            weighIns={weighIns}
+          />
+
+          {/* 3. HISTORIQUE COMPLET HORS-LIGNE */}
+          <UnifiedHistorySection
+            workouts={workouts}
+            cardioSessions={cardioSessions}
+            onDeleteWorkout={onDeleteWorkout}
+            onDeleteCardioSession={onDeleteCardioSession}
+          />
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {/* Carte Séries de Régularité (Streaks) & 6 Badges de Discipline */}
       <section className="repzy-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div>
@@ -540,14 +645,8 @@ export const StatsTab: React.FC<StatsTabProps> = ({
         onAddPhoto={onAddPhoto}
         onDeletePhoto={onDeletePhoto}
       />
-
-      {/* Historique Unifié 100 % Hors-Ligne (Musculation + Course & Vélo) */}
-      <UnifiedHistorySection
-        workouts={workouts}
-        cardioSessions={cardioSessions}
-        onDeleteWorkout={onDeleteWorkout}
-        onDeleteCardioSession={onDeleteCardioSession}
-      />
+        </div>
+      )}
     </div>
   );
 };

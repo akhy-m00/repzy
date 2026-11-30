@@ -8,6 +8,7 @@ import {
   Map,
   Moon,
   Sun,
+  TrendingUp,
   User,
   WifiOff,
 } from 'lucide-react';
@@ -588,6 +589,20 @@ export default function App() {
                   <span className="hidden sm:inline">Télécharger l’app</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => handleSelectTab('stats')}
+                aria-label="Progression et Historique"
+                title="Progression & Historique"
+                className={`w-11 h-11 rounded-xl border flex items-center justify-center transition cursor-pointer ${
+                  activeTab === 'stats'
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+                    : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--accent)] hover:border-[var(--accent)]'
+                }`}
+              >
+                <TrendingUp className="w-4 h-4" />
+              </button>
 
               <button
                 type="button"

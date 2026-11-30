@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import {
   Award,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Disc,
   Dumbbell,
@@ -10,7 +12,6 @@ import {
   Play,
   Plus,
   RotateCcw,
-  Smartphone,
   Timer,
   TrendingUp,
   Volume2,
@@ -39,7 +40,6 @@ import {
 } from '../services/storageService';
 import { PlateCalculator } from './PlateCalculator';
 import { ExerciseLabel } from './ExerciseLabel';
-import { ExerciseAnimation } from './ExerciseAnimation';
 import { TermHint } from './TermHint';
 
 interface LiveWorkoutTabProps {
@@ -84,6 +84,13 @@ function formatTimerMMSS(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function formatRestCompact(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  if (m === 0) return `${s}s`;
+  return s === 0 ? `${m}m` : `${m}m${String(s).padStart(2, '0')}`;
 }
 
 function formatStopwatchHHMMSS(totalSeconds: number): string {
@@ -159,6 +166,9 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   });
 
   const [exercices, setExercices] = useState<ExerciceLiveState[]>([]);
+  // Accordéon intelligent : 1 seul exercice déplié à la fois (par défaut le 1er)
+  const [openExIndex, setOpenExIndex] = useState<number | null>(0);
+  const [showRestPanel, setShowRestPanel] = useState<boolean>(false);
 
   // Mode "À la salle" : chronomètre global exact + Screen Wake Lock API
   const [sessionActive, setSessionActive] = useState<boolean>(
@@ -171,7 +181,6 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     activePlannedSession || activeProgramDay ? new Date().toISOString() : null
   );
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
-  const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
   const wakeLockSentinelRef = useRef<{ release: () => Promise<void> } | null>(
     null
   );
@@ -231,12 +240,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
         if (!nav.wakeLock) return;
         const sentinel = await nav.wakeLock.request('screen');
         wakeLockSentinelRef.current = sentinel;
-        setWakeLockActive(true);
-        sentinel.addEventListener?.('release', () => {
-          setWakeLockActive(false);
-        });
       } catch {
-        setWakeLockActive(false);
+        // Ignore wake lock errors
       }
     };
 
@@ -249,7 +254,6 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       } catch {
         // Ignore release errors
       }
-      setWakeLockActive(false);
     };
 
     if (sessionActive) {
@@ -495,15 +499,35 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   };
 
   const toggleValidateSerie = (exIndex: number, serieIndex: number) => {
-    const current = exercices[exIndex]?.series[serieIndex];
-    if (!current) return;
+    const currentEx = exercices[exIndex];
+    const current = currentEx?.series[serieIndex];
+    if (!currentEx || !current) return;
     if (!sessionActive) {
       handleStartSession();
     }
     const nextValid = !current.validee;
     updateSerie(exIndex, serieIndex, { validee: nextValid });
+
     if (nextValid) {
       startRestTimer(trainingRec.reposSecondes);
+      // Vérifie si toutes les séries de cet exercice sont maintenant validées
+      const allDoneNow = currentEx.series.every((s, idx) =>
+        idx === serieIndex ? true : s.validee
+      );
+      if (allDoneNow) {
+        // Replie cet exercice et ouvre automatiquement le prochain exercice non terminé
+        const nextIdx = exercices.findIndex(
+          (ex, idx) =>
+            idx > exIndex && ex.series.some((s) => !s.validee)
+        );
+        const fallbackIdx = exercices.findIndex(
+          (ex, idx) =>
+            idx !== exIndex && ex.series.some((s) => !s.validee)
+        );
+        setOpenExIndex(
+          nextIdx !== -1 ? nextIdx : fallbackIdx !== -1 ? fallbackIdx : null
+        );
+      }
     }
   };
 
@@ -697,243 +721,77 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     restDuration > 0 ? Math.round((restSecondsLeft / restDuration) * 100) : 0;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {/* ====================================================================
-       * BANDEAU MODE « FOCUS SALLE » — WAKE LOCK, CHRONO GLOBAL & BOUTON FINI
+       * MICRO-PILULE DE REPOS DISCRÈTE (UNIQUEMENT PENDANT UN REPOS ACTIF)
        * ==================================================================== */}
-      <section
-        className={`repzy-card p-4 space-y-3 transition ${
-          sessionActive ? 'border-[var(--accent)]' : ''
-        }`}
-      >
-        {!sessionActive ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <p className="text-[11px] uppercase tracking-wider font-bold text-[var(--text-secondary)]">
-                Mode Focus Salle
-              </p>
-              <h2 className="text-base font-extrabold mt-0.5">
-                {activeProgramDay
-                  ? activeProgramDay.titre
-                  : 'Prêt à lancer le chronomètre global ?'}
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={handleStartSession}
-              className="repzy-btn-primary px-5 py-3 text-sm inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              Commencer la séance
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-black tracking-wide">
-                  <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
-                  EN SÉANCE À LA SALLE
-                </span>
-                {wakeLockActive && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[10px] font-semibold text-[var(--text-secondary)]">
-                    <Smartphone className="w-3 h-3 text-[var(--accent)]" />
-                    Écran verrouillé actif
-                  </span>
-                )}
-              </div>
-              <div className="flex items-baseline gap-2.5">
-                <span className="text-2xl sm:text-3xl font-black tabular-nums tracking-tight">
-                  {formatStopwatchHHMMSS(elapsedSeconds)}
-                </span>
-                <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-                  Début {formatHourFr(startedAtISO ?? undefined)}
-                </span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleFinishSession}
-              disabled={completedSeriesCount === 0}
-              className="repzy-btn-primary px-5 py-3 text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Flag className="w-4 h-4" />
-              Fini
-            </button>
-          </div>
-        )}
-      </section>
-
-      {/* ====================================================================
-       * BARRE CHRONOMÈTRE DE REPOS (2 LIGNES PROPRES SUR MOBILE, ZÉRO DÉBORDEMENT)
-       * ==================================================================== */}
-      <section className="repzy-card p-3.5 sticky top-14 z-20 backdrop-blur-md space-y-2.5">
-        {/* Ligne 1 : Chrono + REPOS + 02:30 à gauche ; Go + Reset à droite */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                timerRunning
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'bg-[var(--bg-elevated)] text-[var(--accent)]'
-              }`}
-            >
-              <Timer className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)] truncate">
-                Repos ({profile.morphologie})
-              </p>
-              <p className="text-xl font-extrabold tabular-nums leading-tight">
-                {formatTimerMMSS(restSecondsLeft)}
-              </p>
-            </div>
+      {timerRunning && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="sticky top-0 z-20 -mx-4 px-4 h-10 bg-[#080808] border-b border-[#1C1C1C] flex items-center justify-between gap-2 relative"
+        >
+          <div className="flex items-center gap-2 text-xs font-extrabold tabular-nums">
+            <span className="w-2 h-2 rounded-full bg-[#4EE388] animate-pulse shrink-0" />
+            <span className="text-[#4EE388]">
+              Repos : {formatTimerMMSS(restSecondsLeft)}
+            </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (timerRunning) {
-                  setTimerRunning(false);
-                } else {
-                  startRestTimer(
-                    restSecondsLeft > 0
-                      ? restSecondsLeft
-                      : trainingRec.reposSecondes
-                  );
-                }
-              }}
-              className="repzy-btn-primary px-4 min-h-11 text-xs flex items-center gap-1.5 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5" />
-              {timerRunning ? 'Pause' : 'Go'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTimerRunning(false);
-                setRestSecondsLeft(trainingRec.reposSecondes);
-                setRestDuration(trainingRec.reposSecondes);
-              }}
-              aria-label="Réinitialiser le chronomètre de repos"
-              className="repzy-btn-secondary w-11 min-h-11 flex items-center justify-center cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Ligne 2 : -15s, +15s et Son répartis équitablement */}
-        <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => setRestSecondsLeft((s) => Math.max(0, s - 15))}
-            className="repzy-btn-secondary min-h-10 text-xs tabular-nums flex items-center justify-center cursor-pointer"
-          >
-            -15s
-          </button>
           <button
             type="button"
             onClick={() => {
-              setRestSecondsLeft((s) => s + 15);
-              setRestDuration((d) => Math.max(d, restSecondsLeft + 15));
+              setTimerRunning(false);
+              setRestSecondsLeft(trainingRec.reposSecondes);
+              setRestDuration(trainingRec.reposSecondes);
             }}
-            className="repzy-btn-secondary min-h-10 text-xs tabular-nums flex items-center justify-center cursor-pointer"
+            className="px-2.5 py-1 rounded-lg bg-[#121212] border border-[#1C1C1C] text-[11px] font-bold text-white hover:border-[#4EE388] transition cursor-pointer"
           >
-            +15s
+            Passer
           </button>
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((v) => !v)}
-            aria-label={
-              soundEnabled
-                ? 'Désactiver le bip de fin de repos'
-                : 'Activer le bip de fin de repos'
-            }
-            className={`repzy-btn-secondary min-h-10 text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
-              soundEnabled ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
-            }`}
-          >
-            {soundEnabled ? (
-              <>
-                <Volume2 className="w-3.5 h-3.5" /> Son actif
-              </>
-            ) : (
-              <>
-                <VolumeX className="w-3.5 h-3.5" /> Muet
-              </>
-            )}
-          </button>
-        </div>
 
-        <div className="h-1.5 w-full rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-          <div
-            className="h-full transition-all duration-300"
-            style={{
-              width: `${timerPct}%`,
-              backgroundColor: 'var(--accent)',
-            }}
-          />
+          <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#1C1C1C]">
+            <div
+              className="h-full bg-[#4EE388] transition-all duration-300"
+              style={{ width: `${timerPct}%` }}
+            />
+          </div>
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums">
-          <span>
-            Séries :{' '}
-            <strong className="text-[var(--text-primary)]">
-              {completedSeriesCount}/{allSeries.length}
-            </strong>
-          </span>
-          <span>
-            <TermHint
-              term="Volume total"
-              label="Volume"
-              showParenthesis={false}
-            />{' '}
-            :{' '}
-            <strong className="text-[var(--accent)]">{volumeTotalKg} kg</strong>
-            {totalBodyweightReps > 0 ? ` + ${totalBodyweightReps} reps` : ''}
-          </span>
-          <span>
-            Discipline :{' '}
-            <strong className="text-[var(--accent)]">
-              {completedSeriesCount > 0
-                ? `${liveDiscipline.disciplineRatePct}%`
-                : '—'}
-            </strong>
-          </span>
-        </div>
-      </section>
-
-      {/* Bannière programme adapté actif ou sélecteur de programme */}
+      {/* ====================================================================
+       * SÉLECTEUR DE SÉANCE DU PROGRAMME (EN HAUT, SIMPLE ET COMPACT)
+       * ==================================================================== */}
       {activeProgramDay ? (
         <div className="p-3 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 flex items-center justify-between gap-2 text-xs">
-          <div>
-            <span className="font-extrabold text-[var(--accent)]">
-              Programme adapté : {activeProgramDay.titre}
+          <div className="min-w-0">
+            <span className="font-extrabold text-[var(--accent)] block truncate">
+              {activeProgramDay.titre}
             </span>
-            <p className="text-[11px] text-[var(--text-secondary)]">
+            <p className="text-[11px] text-[var(--text-secondary)] truncate">
               {activeProgramDay.focus}
             </p>
           </div>
           <button
             type="button"
             onClick={() => onClearActiveProgramDay?.()}
-            className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] text-[11px] font-bold cursor-pointer"
+            className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] text-[11px] font-bold shrink-0 cursor-pointer"
           >
             Changer
           </button>
         </div>
       ) : (
-        <div className="flex justify-start overflow-x-auto px-1 gap-2 pb-1">
+        <div className="flex justify-start overflow-x-auto gap-2 pb-0.5">
           {PROGRAMMES_DEFAUT.map((prog) => {
             const active = prog.id === selectedProgrammeId;
             return (
               <button
                 key={prog.id}
                 type="button"
-                onClick={() => setSelectedProgrammeId(prog.id)}
+                onClick={() => {
+                  setSelectedProgrammeId(prog.id);
+                  setOpenExIndex(0);
+                }}
                 className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
                   active
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -948,11 +806,171 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       )}
 
       {/* ====================================================================
-       * LISTE DES EXERCICES — ERGONOMIE UNE MAIN + CALCULATEUR DE DISQUES
+       * EN-TÊTE DE SÉANCE COMPACT (DÉFILEMENT 100 % NATUREL, ZÉRO STICKY)
        * ==================================================================== */}
-      <div className="space-y-4">
+      <section
+        className={`repzy-card p-3.5 space-y-3 transition ${
+          sessionActive ? 'border-[var(--accent)]/60' : ''
+        }`}
+      >
+        {!sessionActive ? (
+          <div className="flex items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={handleStartSession}
+              className="repzy-btn-primary flex-1 min-h-11 px-4 text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current shrink-0" />
+              Commencer la séance
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowRestPanel((v) => !v)}
+              className="repzy-btn-secondary min-h-11 px-3 text-xs inline-flex items-center gap-1.5 tabular-nums shrink-0 cursor-pointer"
+            >
+              <Timer className="w-4 h-4 text-[var(--accent)]" />
+              {formatRestCompact(restSecondsLeft)}
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 tabular-nums">
+                <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse shrink-0" />
+                <span className="text-lg sm:text-xl font-black tracking-tight">
+                  {formatStopwatchHHMMSS(elapsedSeconds)}
+                </span>
+                <span className="text-xs font-bold text-[var(--accent)]">
+                  {completedSeriesCount}/{allSeries.length} séries
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--text-secondary)] tabular-nums truncate">
+                Volume : {volumeTotalKg.toLocaleString('fr-FR')} kg
+                {completedSeriesCount > 0
+                  ? ` · Discipline ${liveDiscipline.disciplineRatePct}%`
+                  : ''}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowRestPanel((v) => !v)}
+                aria-label="Minuteur de repos"
+                className="repzy-btn-secondary min-h-10 px-2.5 text-xs inline-flex items-center gap-1 tabular-nums cursor-pointer"
+              >
+                <Timer className="w-3.5 h-3.5 text-[var(--accent)]" />
+                {formatRestCompact(restSecondsLeft)}
+              </button>
+              <button
+                type="button"
+                onClick={handleFinishSession}
+                disabled={completedSeriesCount === 0}
+                className="repzy-btn-primary min-h-10 px-3.5 text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                Fini
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Panneau Minuteur de repos compact (dépliable à la demande, défilement naturel) */}
+        {showRestPanel && (
+          <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[var(--text-secondary)] tabular-nums">
+                Minuteur repos ({profile.morphologie}) :{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {formatTimerMMSS(restSecondsLeft)}
+                </strong>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (timerRunning) {
+                      setTimerRunning(false);
+                    } else {
+                      startRestTimer(
+                        restSecondsLeft > 0
+                          ? restSecondsLeft
+                          : trainingRec.reposSecondes
+                      );
+                    }
+                  }}
+                  className="repzy-btn-primary px-3 py-1.5 text-xs cursor-pointer"
+                >
+                  {timerRunning ? 'Pause' : 'Go'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTimerRunning(false);
+                    setRestSecondsLeft(trainingRec.reposSecondes);
+                    setRestDuration(trainingRec.reposSecondes);
+                  }}
+                  aria-label="Réinitialiser le repos"
+                  className="repzy-btn-secondary p-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setRestSecondsLeft((s) => Math.max(0, s - 15))}
+                className="repzy-btn-secondary min-h-9 text-xs tabular-nums cursor-pointer"
+              >
+                -15s
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRestSecondsLeft((s) => s + 15);
+                  setRestDuration((d) => Math.max(d, restSecondsLeft + 15));
+                }}
+                className="repzy-btn-secondary min-h-9 text-xs tabular-nums cursor-pointer"
+              >
+                +15s
+              </button>
+              <button
+                type="button"
+                onClick={() => setSoundEnabled((v) => !v)}
+                className={`repzy-btn-secondary min-h-9 text-xs inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  soundEnabled
+                    ? 'text-[var(--accent)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                {soundEnabled ? (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" /> Son
+                  </>
+                ) : (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5" /> Muet
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ====================================================================
+       * VUE PROGRAMME STRUCTURÉE & ACCORDÉON INTELLIGENT (1 EXERCICE OUVERT)
+       * ==================================================================== */}
+      <div className="space-y-2.5">
         {exercices.map((ex, exIdx) => {
           const validSeries = ex.series.filter((s) => s.validee);
+          const isAllDone =
+            ex.series.length > 0 && validSeries.length === ex.series.length;
+          const isOpen = openExIndex === exIdx;
+
           const best1RM = validSeries.reduce(
             (best, s) =>
               Math.max(
@@ -964,7 +982,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
           const chargeRef =
             validSeries.length > 0
               ? Math.max(...validSeries.map((s) => s.completedWeight))
-              : ex.series[0]?.plannedWeight ?? 0;
+              : (ex.series[0]?.plannedWeight ?? 0);
+          const repsRef = ex.series[0]?.plannedReps ?? 10;
 
           const surcharge = suggestProgressiveOverload(
             chargeRef,
@@ -973,232 +992,266 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
             ex.zoneCorps
           );
 
-          const exDisc = calculatePlannedVsCompleted(validSeries);
-
           return (
-            <article key={`${ex.exerciceId}-${exIdx}`} className="repzy-card p-4 space-y-3">
-              <div className="flex items-start justify-between gap-2.5">
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <ExerciseAnimation exerciseName={ex.nom} compact />
+            <article
+              key={`${ex.exerciceId}-${exIdx}`}
+              className={`rounded-2xl bg-[var(--bg-elevated)] border transition overflow-hidden ${
+                isOpen
+                  ? 'border-[var(--accent)]/60'
+                  : isAllDone
+                    ? 'border-[var(--accent)]/30'
+                    : 'border-[var(--border-subtle)]'
+              }`}
+            >
+              {/* En-tête de carte cliquable (résumé en 1 ligne) */}
+              <button
+                type="button"
+                onClick={() => setOpenExIndex(isOpen ? null : exIdx)}
+                aria-expanded={isOpen}
+                className="w-full text-left p-3.5 flex items-center justify-between gap-2.5 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className={`w-7 h-7 rounded-lg text-xs font-extrabold flex items-center justify-center shrink-0 tabular-nums ${
+                      isAllDone
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : isOpen
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/40'
+                          : 'bg-[var(--bg-main)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    {isAllDone ? <Check className="w-4 h-4 stroke-[2.8]" /> : `${exIdx + 1}.`}
+                  </span>
+
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ExerciseLabel
-                        name={ex.nom}
-                        variant="heading"
-                        showHowToButton
-                      />
-                      <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
-                        {ex.zoneCorps === 'haut' ? 'Haut (+2.5)' : 'Bas (+5)'}
-                      </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Dumbbell className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      <h3 className="text-sm font-bold truncate">{ex.nom}</h3>
                     </div>
-                    <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                      {ex.groupeMusculaire}
-                      {validSeries.length > 0
-                        ? ` · Fiabilité ${exDisc.disciplineRatePct}%`
-                        : ''}
+                    <p className="text-[11px] text-[var(--text-secondary)] tabular-nums truncate mt-0.5">
+                      <strong className="text-[var(--text-primary)]">
+                        {ex.series.length} séries × {repsRef} reps •{' '}
+                        {chargeRef > 0 ? `${chargeRef} kg` : 'PDC'} • Repos{' '}
+                        {formatRestCompact(trainingRec.reposSecondes)}
+                      </strong>{' '}
+                      · {ex.groupeMusculaire}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {ex.utiliseBarre && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPlateCalcTarget({
-                          exIndex: exIdx,
-                          weightKg: chargeRef,
-                          nom: ex.nom,
-                        })
-                      }
-                      title="Calculateur de disques sur la barre"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--accent)] hover:border-[var(--accent)] transition cursor-pointer"
-                    >
-                      <Disc className="w-3.5 h-3.5" />
-                      Disques
-                    </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isAllDone ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] font-extrabold">
+                      ✓ Terminé
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-bold text-[var(--text-secondary)] tabular-nums">
+                      {validSeries.length}/{ex.series.length}
+                    </span>
                   )}
-
-                  {best1RM > 0 && (
-                    <div className="text-right tabular-nums">
-                      <span className="text-[10px] uppercase text-[var(--text-secondary)] block">
-                        <TermHint term="1RM" showParenthesis={false} />
-                      </span>
-                      <span className="text-sm font-extrabold text-[var(--accent)]">
-                        {best1RM} kg
-                      </span>
-                    </div>
+                  {isOpen ? (
+                    <ChevronUp className="w-4 h-4 text-[var(--text-muted)]" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-[var(--text-muted)]" />
                   )}
                 </div>
-              </div>
+              </button>
 
-              {/* Séries avec commandes tactiles une main (-2.5/+2.5 kg & -1/+1 reps) */}
-              <div className="space-y-2.5">
-                {ex.series.map((serie, sIdx) => {
-                  const missed =
-                    serie.validee && serie.completedReps < serie.plannedReps;
-                  return (
-                    <div
-                      key={sIdx}
-                      className={`p-2.5 rounded-xl border space-y-2 transition ${
-                        serie.validee
-                          ? missed
-                            ? 'border-[var(--warning)]/60 bg-[var(--warning)]/10'
-                            : 'border-[var(--accent)]/50 bg-[var(--accent-soft)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-main)]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-extrabold tabular-nums text-[var(--text-secondary)]">
-                          Série #{sIdx + 1} · Annoncé :{' '}
-                          <strong className="text-[var(--text-primary)]">
-                            {serie.plannedReps} reps
-                          </strong>{' '}
-                          @{' '}
-                          <strong className="text-[var(--text-primary)]">
-                            {serie.plannedWeight} kg
-                          </strong>
-                        </span>
+              {/* Contenu déplié : lien "Voir comment faire" + lignes de séries compactes */}
+              {isOpen && (
+                <div className="px-3.5 pb-3.5 pt-1 border-t border-[var(--border-subtle)] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <ExerciseLabel
+                      name={ex.nom}
+                      variant="heading"
+                      showHowToButton
+                      className="text-xs"
+                    />
 
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {ex.utiliseBarre && (
                         <button
                           type="button"
-                          onClick={() => toggleValidateSerie(exIdx, sIdx)}
-                          aria-label={`Valider série ${sIdx + 1}`}
-                          className={`h-10 px-3.5 rounded-xl flex items-center gap-1.5 text-xs font-extrabold transition cursor-pointer ${
+                          onClick={() =>
+                            setPlateCalcTarget({
+                              exIndex: exIdx,
+                              weightKg: chargeRef,
+                              nom: ex.nom,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--accent)] hover:border-[var(--accent)] transition cursor-pointer"
+                        >
+                          <Disc className="w-3.5 h-3.5" />
+                          Disques
+                        </button>
+                      )}
+                      {best1RM > 0 && (
+                        <span className="text-[11px] font-extrabold px-2 py-1 rounded-lg bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[var(--accent)] tabular-nums">
+                          1RM {best1RM} kg
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Lignes de séries épurées sur une rangée : Série # | [- 60 kg +] | [- 8 reps +] | ✓ */}
+                  <div className="space-y-1.5">
+                    {ex.series.map((serie, sIdx) => {
+                      const missed =
+                        serie.validee && serie.completedReps < serie.plannedReps;
+                      return (
+                        <div
+                          key={sIdx}
+                          className={`flex items-center gap-1.5 p-1.5 rounded-xl border transition tabular-nums ${
                             serie.validee
-                              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                              : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+                              ? missed
+                                ? 'border-[var(--warning)]/50 bg-[var(--warning)]/10'
+                                : 'border-[var(--accent)]/45 bg-[var(--accent-soft)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-main)]'
                           }`}
                         >
-                          <Check className="w-4 h-4 stroke-[2.5]" />
-                          {serie.validee ? 'Validée' : 'Valider'}
-                        </button>
-                      </div>
+                          <span className="text-[11px] font-extrabold text-[var(--text-secondary)] w-7 text-center shrink-0">
+                            S{sIdx + 1}
+                          </span>
 
-                      {/* Contrôles tactiles larges une main : Charge (-2.5 / +2.5) & Réalisé (-1 / +1) */}
-                      <div className="grid grid-cols-2 gap-1.5 sm:gap-2.5">
-                        <div className="flex items-center justify-between gap-1 p-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextW = Math.max(
-                                0,
-                                serie.completedWeight - 2.5
-                              );
-                              updateSerie(exIdx, sIdx, {
-                                plannedWeight: serie.validee
-                                  ? serie.plannedWeight
-                                  : nextW,
-                                completedWeight: nextW,
-                              });
-                            }}
-                            aria-label="Retirer 2.5 kg"
-                            className="h-9 px-1.5 sm:px-2 rounded-md bg-[var(--bg-elevated)] text-[11px] sm:text-xs font-extrabold tabular-nums cursor-pointer active:scale-95 shrink-0"
-                          >
-                            -2.5
-                          </button>
-                          <div className="text-center min-w-0 flex-1">
-                            <input
-                              type="number"
-                              step="0.5"
-                              min={0}
-                              aria-label={`Charge série ${sIdx + 1}`}
-                              value={serie.completedWeight}
-                              onChange={(e) => {
-                                const v = Math.max(0, Number(e.target.value));
+                          {/* Charge [- 60 kg +] */}
+                          <div className="flex-1 min-w-0 flex items-center justify-between gap-0.5 px-1 py-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextW = Math.max(
+                                  0,
+                                  serie.completedWeight - 2.5
+                                );
                                 updateSerie(exIdx, sIdx, {
                                   plannedWeight: serie.validee
                                     ? serie.plannedWeight
-                                    : v,
-                                  completedWeight: v,
+                                    : nextW,
+                                  completedWeight: nextW,
                                 });
                               }}
-                              className="w-full min-w-0 bg-transparent text-center font-black text-base sm:text-sm tabular-nums focus:outline-none"
-                            />
-                            <span className="block text-[9px] text-[var(--text-muted)] uppercase">
-                              kg
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextW = serie.completedWeight + 2.5;
-                              updateSerie(exIdx, sIdx, {
-                                plannedWeight: serie.validee
-                                  ? serie.plannedWeight
-                                  : nextW,
-                                completedWeight: nextW,
-                              });
-                            }}
-                            aria-label="Ajouter 2.5 kg"
-                            className="h-9 px-1.5 sm:px-2 rounded-md bg-[var(--bg-elevated)] text-[11px] sm:text-xs font-extrabold tabular-nums cursor-pointer active:scale-95 shrink-0"
-                          >
-                            +2.5
-                          </button>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-1 p-1 rounded-lg bg-[var(--bg-card)] border border-[var(--accent)]/35 min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextR = Math.max(0, serie.completedReps - 1);
-                              updateSerie(exIdx, sIdx, {
-                                completedReps: nextR,
-                              });
-                            }}
-                            aria-label="Retirer 1 répétition"
-                            className="h-9 px-2 sm:px-2.5 rounded-md bg-[var(--bg-elevated)] text-[11px] sm:text-xs font-extrabold tabular-nums cursor-pointer active:scale-95 shrink-0"
-                          >
-                            -1
-                          </button>
-                          <div className="text-center min-w-0 flex-1">
-                            <input
-                              type="number"
-                              min={0}
-                              aria-label={`Répétitions réalisées série ${sIdx + 1}`}
-                              value={serie.completedReps}
-                              onChange={(e) =>
+                              aria-label="Retirer 2.5 kg"
+                              className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer active:scale-95 shrink-0"
+                            >
+                              -
+                            </button>
+                            <div className="flex items-baseline justify-center gap-0.5 min-w-0 flex-1">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min={0}
+                                aria-label={`Charge série ${sIdx + 1}`}
+                                value={serie.completedWeight}
+                                onChange={(e) => {
+                                  const v = Math.max(0, Number(e.target.value));
+                                  updateSerie(exIdx, sIdx, {
+                                    plannedWeight: serie.validee
+                                      ? serie.plannedWeight
+                                      : v,
+                                    completedWeight: v,
+                                  });
+                                }}
+                                className="w-10 bg-transparent text-center font-extrabold text-sm focus:outline-none"
+                              />
+                              <span className="text-[10px] text-[var(--text-muted)]">
+                                kg
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextW = serie.completedWeight + 2.5;
                                 updateSerie(exIdx, sIdx, {
-                                  completedReps: Math.max(
-                                    0,
-                                    Number(e.target.value)
-                                  ),
-                                })
-                              }
-                              className="w-full min-w-0 bg-transparent text-center font-black text-base sm:text-sm tabular-nums text-[var(--accent)] focus:outline-none"
-                            />
-                            <span className="block text-[9px] text-[var(--text-muted)] uppercase">
-                              réalisé
-                            </span>
+                                  plannedWeight: serie.validee
+                                    ? serie.plannedWeight
+                                    : nextW,
+                                  completedWeight: nextW,
+                                });
+                              }}
+                              aria-label="Ajouter 2.5 kg"
+                              className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer active:scale-95 shrink-0"
+                            >
+                              +
+                            </button>
                           </div>
+
+                          {/* Reps [- 8 reps +] */}
+                          <div className="flex-1 min-w-0 flex items-center justify-between gap-0.5 px-1 py-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextR = Math.max(0, serie.completedReps - 1);
+                                updateSerie(exIdx, sIdx, {
+                                  completedReps: nextR,
+                                });
+                              }}
+                              aria-label="Retirer 1 répétition"
+                              className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer active:scale-95 shrink-0"
+                            >
+                              -
+                            </button>
+                            <div className="flex items-baseline justify-center gap-0.5 min-w-0 flex-1">
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label={`Répétitions série ${sIdx + 1}`}
+                                value={serie.completedReps}
+                                onChange={(e) =>
+                                  updateSerie(exIdx, sIdx, {
+                                    completedReps: Math.max(
+                                      0,
+                                      Number(e.target.value)
+                                    ),
+                                  })
+                                }
+                                className="w-8 bg-transparent text-center font-extrabold text-sm text-[var(--accent)] focus:outline-none"
+                              />
+                              <span className="text-[10px] text-[var(--text-muted)]">
+                                reps
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextR = serie.completedReps + 1;
+                                updateSerie(exIdx, sIdx, {
+                                  completedReps: nextR,
+                                });
+                              }}
+                              aria-label="Ajouter 1 répétition"
+                              className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer active:scale-95 shrink-0"
+                            >
+                              +
+                            </button>
+                          </div>
+
+                          {/* Bouton vert ✓ */}
                           <button
                             type="button"
-                            onClick={() => {
-                              const nextR = serie.completedReps + 1;
-                              updateSerie(exIdx, sIdx, {
-                                completedReps: nextR,
-                              });
-                            }}
-                            aria-label="Ajouter 1 répétition"
-                            className="h-9 px-2 sm:px-2.5 rounded-md bg-[var(--bg-elevated)] text-[11px] sm:text-xs font-extrabold tabular-nums cursor-pointer active:scale-95 shrink-0"
+                            onClick={() => toggleValidateSerie(exIdx, sIdx)}
+                            aria-label={`Valider série ${sIdx + 1}`}
+                            className={`w-10 h-9 rounded-lg flex items-center justify-center shrink-0 transition cursor-pointer ${
+                              serie.validee
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)]'
+                            }`}
                           >
-                            +1
+                            <Check className="w-4 h-4 stroke-[2.6]" />
                           </button>
                         </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                      );
+                    })}
+                  </div>
 
-              {surcharge.surchargeRecommandee && (
-                <div className="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-[var(--accent-soft)] text-xs font-semibold text-[var(--accent)]">
-                  <TrendingUp className="w-4 h-4 shrink-0" />
-                  <TermHint
-                    term="Surcharge progressive"
-                    showParenthesis={false}
-                  />
-                  <span>: {surcharge.message}</span>
+                  {surcharge.surchargeRecommandee && (
+                    <div className="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-[var(--accent-soft)] text-xs font-semibold text-[var(--accent)]">
+                      <TrendingUp className="w-4 h-4 shrink-0" />
+                      <TermHint
+                        term="Surcharge progressive"
+                        showParenthesis={false}
+                      />
+                      <span>: {surcharge.message}</span>
+                    </div>
+                  )}
                 </div>
               )}
             </article>
