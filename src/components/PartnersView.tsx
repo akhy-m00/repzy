@@ -586,7 +586,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
 
     let active = true;
     setSearchError(null);
-    const delay = searchQuery.trim().length === 0 ? 0 : 220;
+    const delay = searchQuery.trim().length === 0 ? 0 : 140;
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
@@ -1771,15 +1771,16 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                 </section>
               )}
 
-              {/* Barre de recherche instantanée (16px anti-zoom iOS) */}
+              {/* Barre de recherche hybride instantanée (@pseudo, Prénom ou Nom) */}
               <div className="relative">
                 <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="search"
+                  autoComplete="off"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Rechercher par Prénom, Nom ou @pseudo"
-                  aria-label="Rechercher un partenaire REPZY"
+                  placeholder="Rechercher par @pseudo, Prénom ou Nom"
+                  aria-label="Rechercher un partenaire REPZY par @pseudo, prénom ou nom"
                   className={`repzy-input text-base pl-11 ${searchQuery ? 'pr-10' : 'pr-4'}`}
                 />
                 {searchQuery && (
@@ -1807,13 +1808,16 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                 </div>
               )}
 
-              {/* Résultats de recherche / Athlètes récemment inscrits */}
-              <section className="space-y-2">
+              {/* Suggestions instantanées / Athlètes récemment inscrits */}
+              <section
+                aria-label="Suggestions d’athlètes REPZY"
+                className="space-y-2"
+              >
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
                   {searching
                     ? 'Recherche en cours…'
                     : searchQuery.trim().length > 0
-                      ? `Résultats (${searchResults.length})`
+                      ? `Suggestions (${searchResults.length})`
                       : `Athlètes récemment inscrits sur REPZY (${searchResults.length})`}
                 </p>
 
@@ -1821,70 +1825,72 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                   <div className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] text-center">
                     {onlineStatus.ready
                       ? searchQuery.trim().length > 0
-                        ? `Aucun athlète trouvé pour « ${searchQuery.trim()} ». Essaie son prénom ou invite-le ci-dessous !`
+                        ? `Aucun athlète trouvé pour « ${searchQuery.trim()} ». Essaie son @pseudo, son prénom ou invite-le ci-dessous !`
                         : 'Aucun autre athlète inscrit pour le moment. Invite tes potes sur WhatsApp !'
                       : 'Connecte-toi à internet pour rechercher des athlètes REPZY.'}
                   </div>
                 ) : (
-                  searchResults.map((athlete) => {
-                    const isFollowing = followingIds.has(athlete.id);
-                    const justFollowed = justFollowedIds.has(athlete.id);
-                    return (
-                      <div
-                        key={athlete.id}
-                        className="p-3.5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-between gap-2.5 animate-repzy-enter"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenAthleteProfile(athlete)}
-                          className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
+                  <div className="rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] overflow-hidden">
+                    {searchResults.map((athlete) => {
+                      const isFollowing = followingIds.has(athlete.id);
+                      const justFollowed = justFollowedIds.has(athlete.id);
+                      return (
+                        <div
+                          key={athlete.id}
+                          className="p-3.5 flex items-center justify-between gap-2.5 animate-repzy-enter hover:bg-[var(--bg-card)]/60 transition"
                         >
-                          <AthleteAvatar
-                            firstName={athlete.first_name}
-                            lastName={athlete.last_name}
-                            avatarData={athlete.avatar_data}
-                            sizeClass="w-10 h-10 text-xs"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-sm font-extrabold truncate">
-                              {athlete.first_name} {athlete.last_name}
-                            </p>
-                            <p className="text-[11px] text-[var(--text-secondary)] truncate tabular-nums">
-                              <span className="text-[var(--accent)] font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenAthleteProfile(athlete)}
+                            className="flex items-center gap-3 min-w-0 text-left flex-1 cursor-pointer"
+                          >
+                            <AthleteAvatar
+                              firstName={athlete.first_name}
+                              lastName={athlete.last_name}
+                              avatarData={athlete.avatar_data}
+                              sizeClass="w-11 h-11 text-xs"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-sm font-extrabold truncate text-[var(--text-primary)]">
+                                {athlete.first_name} {athlete.last_name}
+                              </p>
+                              <p className="text-xs font-bold text-[#4EE388] truncate">
                                 {formatDisplayHandle(athlete.handle)}
-                              </span>{' '}
-                              · {athlete.morphology} · Score{' '}
-                              <strong>{athlete.weekly_score}/100</strong>
-                            </p>
-                          </div>
-                        </button>
+                              </p>
+                              <p className="text-[10px] text-[var(--text-secondary)] truncate tabular-nums">
+                                {athlete.morphology} · Score{' '}
+                                <strong>{athlete.weekly_score}/100</strong>
+                              </p>
+                            </div>
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleFollow(athlete)}
-                          className={`min-h-10 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 repzy-press cursor-pointer ${
-                            justFollowed ? 'repzy-set-checked' : ''
-                          } ${
-                            isFollowing
-                              ? 'bg-[var(--bg-main)] border border-[var(--accent)] text-[var(--accent)]'
-                              : 'bg-[#4EE388] text-black'
-                          }`}
-                        >
-                          {isFollowing ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 stroke-[2.8]" />
-                              Abonné ✓
-                            </>
-                          ) : (
-                            <>
-                              <UserPlus className="w-3.5 h-3.5" />
-                              S’abonner
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFollow(athlete)}
+                            className={`min-h-10 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 repzy-press cursor-pointer ${
+                              justFollowed ? 'repzy-set-checked' : ''
+                            } ${
+                              isFollowing
+                                ? 'bg-[var(--bg-main)] border border-[#4EE388] text-[#4EE388]'
+                                : 'bg-[#4EE388] text-black'
+                            }`}
+                          >
+                            {isFollowing ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 stroke-[2.8]" />
+                                Abonné ✓
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus className="w-3.5 h-3.5" />
+                                S’abonner
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </section>
 

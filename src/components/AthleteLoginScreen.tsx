@@ -6,7 +6,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { isValidPin4, sanitizePinInput } from '../lib/athleteAuth';
+import { isValidPin4 } from '../lib/athleteAuth';
 import { BrandLogo } from './RepzyLogo';
 
 interface AthleteLoginScreenProps {
@@ -22,24 +22,122 @@ interface AthleteLoginScreenProps {
 }
 
 export const AthleteLoginScreen: React.FC<AthleteLoginScreenProps> = ({
-  existingFirstName,
-  existingLastName,
   hasProtectedProfile = false,
   onLogin,
   onImportBackup,
 }) => {
-  const [firstName, setFirstName] = useState(existingFirstName ?? '');
-  const [lastName, setLastName] = useState(existingLastName ?? '');
-  const [pin, setPin] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [pinDigits, setPinDigits] = useState<[string, string, string, string]>([
+    '',
+    '',
+    '',
+    '',
+  ]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pinInputRefs = useRef<Array<HTMLInputElement | null>>([
+    null,
+    null,
+    null,
+    null,
+  ]);
+
+  const pin = pinDigits.join('');
 
   const canSubmit =
     firstName.trim().length >= 2 &&
     lastName.trim().length >= 1 &&
     isValidPin4(pin);
+
+  const handlePinDigitChange = (idx: number, rawValue: string) => {
+    const digits = rawValue.replace(/\D/g, '');
+    if (errorMsg) setErrorMsg(null);
+
+    if (!digits) {
+      setPinDigits((prev) => {
+        const next = [...prev] as [string, string, string, string];
+        next[idx] = '';
+        return next;
+      });
+      return;
+    }
+
+    // Supporte la saisie 1 chiffre ou le remplissage automatique multi-chiffres
+    const chars = digits.slice(0, 4 - idx).split('');
+    setPinDigits((prev) => {
+      const next = [...prev] as [string, string, string, string];
+      chars.forEach((ch, offset) => {
+        if (idx + offset < 4) {
+          next[idx + offset] = ch;
+        }
+      });
+      return next;
+    });
+
+    const nextFocusIndex = Math.min(3, idx + chars.length);
+    if (idx + chars.length <= 3) {
+      pinInputRefs.current[nextFocusIndex]?.focus();
+    } else {
+      pinInputRefs.current[3]?.focus();
+    }
+  };
+
+  const handlePinKeyDown = (
+    idx: number,
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
+    if (e.key === 'Backspace') {
+      if (pinDigits[idx]) {
+        e.preventDefault();
+        setPinDigits((prev) => {
+          const next = [...prev] as [string, string, string, string];
+          next[idx] = '';
+          return next;
+        });
+      } else if (idx > 0) {
+        e.preventDefault();
+        setPinDigits((prev) => {
+          const next = [...prev] as [string, string, string, string];
+          next[idx - 1] = '';
+          return next;
+        });
+        pinInputRefs.current[idx - 1]?.focus();
+      }
+      if (errorMsg) setErrorMsg(null);
+      return;
+    }
+
+    if (e.key === 'ArrowLeft' && idx > 0) {
+      e.preventDefault();
+      pinInputRefs.current[idx - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && idx < 3) {
+      e.preventDefault();
+      pinInputRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handlePinPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    const pasted = e.clipboardData
+      .getData('text')
+      .replace(/\D/g, '')
+      .slice(0, 4);
+    if (!pasted) return;
+    if (errorMsg) setErrorMsg(null);
+
+    const next: [string, string, string, string] = [
+      pasted[0] ?? '',
+      pasted[1] ?? '',
+      pasted[2] ?? '',
+      pasted[3] ?? '',
+    ];
+    setPinDigits(next);
+    const focusIdx = Math.min(3, pasted.length);
+    pinInputRefs.current[focusIdx]?.focus();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,8 +234,8 @@ export const AthleteLoginScreen: React.FC<AthleteLoginScreenProps> = ({
                     type="text"
                     required
                     minLength={2}
-                    autoComplete="given-name"
-                    placeholder="ex. El Hadji Mor"
+                    autoComplete="off"
+                    placeholder="Prénom"
                     value={firstName}
                     onChange={(e) => {
                       setFirstName(e.target.value);
@@ -159,8 +257,8 @@ export const AthleteLoginScreen: React.FC<AthleteLoginScreenProps> = ({
                     type="text"
                     required
                     minLength={1}
-                    autoComplete="family-name"
-                    placeholder="ex. Ndiaye"
+                    autoComplete="off"
+                    placeholder="Nom"
                     value={lastName}
                     onChange={(e) => {
                       setLastName(e.target.value);
@@ -172,53 +270,47 @@ export const AthleteLoginScreen: React.FC<AthleteLoginScreenProps> = ({
 
                 <div>
                   <label
-                    htmlFor="repzy-login-pin"
-                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5 flex items-center gap-1.5"
+                    htmlFor="repzy-login-pin-0"
+                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-2 flex items-center gap-1.5"
                   >
                     <KeyRound className="w-3.5 h-3.5 text-[var(--accent)]" />
                     Code PIN à 4 chiffres
                   </label>
 
-                  {/* Champ numérique 16px (anti-zoom iOS) + 4 cases visuelles claires */}
-                  <div className="space-y-2">
-                    <input
-                      id="repzy-login-pin"
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={4}
-                      required
-                      autoComplete="one-time-code"
-                      placeholder="4 chiffres (ex. 2026)"
-                      value={pin}
-                      onChange={(e) => {
-                        setPin(sanitizePinInput(e.target.value));
-                        if (errorMsg) setErrorMsg(null);
-                      }}
-                      className="repzy-input text-base tracking-[0.45em] text-center font-extrabold tabular-nums"
-                    />
-
-                    <div
-                      aria-hidden="true"
-                      className="grid grid-cols-4 gap-2 tabular-nums"
-                    >
-                      {[0, 1, 2, 3].map((idx) => {
-                        const digit = pin[idx] ?? '';
-                        const filled = digit.length === 1;
-                        return (
-                          <div
-                            key={idx}
-                            className={`h-11 rounded-xl border flex items-center justify-center text-lg font-extrabold transition ${
-                              filled
-                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-main)] text-[var(--text-muted)]'
-                            }`}
-                          >
-                            {filled ? digit : '•'}
-                          </div>
-                        );
-                      })}
-                    </div>
+                  {/* 4 cases individuelles OTP centrées (noir OLED + bordure vert menthe au focus) */}
+                  <div className="flex items-center justify-center gap-3 tabular-nums">
+                    {[0, 1, 2, 3].map((idx) => {
+                      const digit = pinDigits[idx];
+                      const filled = digit.length === 1;
+                      return (
+                        <input
+                          key={idx}
+                          ref={(el) => {
+                            pinInputRefs.current[idx] = el;
+                          }}
+                          id={`repzy-login-pin-${idx}`}
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={1}
+                          required
+                          autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                          aria-label={`Chiffre ${idx + 1} du code PIN`}
+                          value={digit}
+                          onChange={(e) =>
+                            handlePinDigitChange(idx, e.target.value)
+                          }
+                          onKeyDown={(e) => handlePinKeyDown(idx, e)}
+                          onPaste={handlePinPaste}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className={`w-14 h-14 rounded-2xl bg-[#000000] text-center text-xl font-black text-white transition-all outline-none border-2 focus:border-[#4EE388] focus:ring-2 focus:ring-[#4EE388]/30 ${
+                            filled
+                              ? 'border-[#4EE388]/80 text-[#4EE388]'
+                              : 'border-[var(--border-subtle)]'
+                          }`}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
               </div>
