@@ -147,6 +147,53 @@ import {
 type TabKey = 'profile' | 'roadmap' | 'calendar' | 'workout' | 'stats';
 type ViewMode = 'login' | 'landing' | 'app';
 
+const PENDING_INVITE_STORAGE_KEY = 'repzy_pending_invite_handle';
+
+function sanitizeInviteHandle(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/^@+/, '')
+    .replace(/[^a-zA-Z0-9_]/g, '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 24);
+  return cleaned.length >= 2 ? cleaned : null;
+}
+
+function captureInitialInviteHandle(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const url = new URL(window.location.href);
+    const fromQuery = sanitizeInviteHandle(
+      url.searchParams.get('invite') ?? url.searchParams.get('ref')
+    );
+    if (fromQuery) {
+      try {
+        window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, fromQuery);
+        window.localStorage.setItem(PENDING_INVITE_STORAGE_KEY, fromQuery);
+      } catch {
+        // Ignore storage errors
+      }
+      url.searchParams.delete('invite');
+      url.searchParams.delete('ref');
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState({}, '', nextUrl || '/');
+      return fromQuery;
+    }
+  } catch {
+    // Ignore URL parse errors
+  }
+
+  try {
+    const saved =
+      window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY) ??
+      window.localStorage.getItem(PENDING_INVITE_STORAGE_KEY);
+    return sanitizeInviteHandle(saved);
+  } catch {
+    return null;
+  }
+}
+
 const TABS: Array<{
   key: TabKey;
   label: string;
@@ -194,6 +241,68 @@ export default function App() {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const isStandalone = useIsStandalonePWA();
+  const [pendingInviteHandle, setPendingInviteHandle] = useState<string | null>(
+    () => captureInitialInviteHandle()
+  );
+  const autoOpenedInviteRef = useRef<string | null>(null);
+
+  const handleClearInviteHandle = useCallback(() => {
+    setPendingInviteHandle(null);
+    autoOpenedInviteRef.current = null;
+    try {
+      window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+      window.localStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // Capture les liens entrants via Launch Handler API lorsque la PWA Android est déjà ouverte
+  useEffect(() => {
+    const win = window as Window & {
+      launchQueue?: {
+        setConsumer: (
+          consumer: (params: { targetURL?: string }) => void
+        ) => void;
+      };
+    };
+    if (!win.launchQueue?.setConsumer) return;
+    try {
+      win.launchQueue.setConsumer((launchParams) => {
+        if (!launchParams?.targetURL) return;
+        try {
+          const parsed = new URL(launchParams.targetURL);
+          const invited = sanitizeInviteHandle(
+            parsed.searchParams.get('invite') ?? parsed.searchParams.get('ref')
+          );
+          if (invited) {
+            try {
+              window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, invited);
+              window.localStorage.setItem(PENDING_INVITE_STORAGE_KEY, invited);
+            } catch {
+              // Ignore storage errors
+            }
+            autoOpenedInviteRef.current = null;
+            setPendingInviteHandle(invited);
+          }
+        } catch {
+          // Ignore malformed launch URL
+        }
+      });
+    } catch {
+      // Ignore unsupported launchQueue
+    }
+  }, []);
+
+  // Ouvre automatiquement Partenaires > Potes sur l'ami invité dès l'entrée dans l'app
+  useEffect(() => {
+    if (view !== 'app' || !pendingInviteHandle) return;
+    if (autoOpenedInviteRef.current === pendingInviteHandle) return;
+    autoOpenedInviteRef.current = pendingInviteHandle;
+    setPartnersInitialTab('friends');
+    setShareDraft(null);
+    setPartnersOpen(true);
+  }, [view, pendingInviteHandle]);
 
   const personalizedName = hasPersonalizedName(profile)
     ? profile!.nom.trim()
@@ -667,13 +776,32 @@ export default function App() {
 
   if (view === 'login') {
     return (
-      <AthleteLoginScreen
-        existingFirstName={athleteFirstName}
-        existingLastName={athleteLastName}
-        hasProtectedProfile={Boolean(profile?.pinCode)}
-        onLogin={handleAthleteLogin}
-        onImportBackup={handleImportBackupFromLogin}
-      />
+      <>
+        {!isStandalone && pendingInviteHandle && (
+          <div className="fixed top-0 inset-x-0 z-50 bg-[#080808] border-b border-[#4EE388]/60 px-4 py-2.5 pt-[max(0.65rem,env(safe-area-inset-top))] text-xs text-white flex items-center justify-between gap-2 shadow-lg">
+            <p className="leading-snug">
+              Tu as déjà installé REPZY ? Ouvre directement l’application sur ton
+              écran d’accueil pour retrouver{' '}
+              <strong className="text-[#4EE388]">@{pendingInviteHandle}</strong>.
+            </p>
+            <button
+              type="button"
+              onClick={handleClearInviteHandle}
+              aria-label="Fermer"
+              className="px-2 py-1 rounded-lg bg-[#121212] text-[#A1A1AA] text-[11px] font-bold shrink-0 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        <AthleteLoginScreen
+          existingFirstName={athleteFirstName}
+          existingLastName={athleteLastName}
+          hasProtectedProfile={Boolean(profile?.pinCode)}
+          onLogin={handleAthleteLogin}
+          onImportBackup={handleImportBackupFromLogin}
+        />
+      </>
     );
   }
 
@@ -1038,6 +1166,9 @@ export default function App() {
             plannedSessions={plannedSessions}
             prefillShare={shareDraft}
             initialTab={partnersInitialTab}
+            inviteHandle={pendingInviteHandle}
+            isStandalone={isStandalone}
+            onClearInviteHandle={handleClearInviteHandle}
             onClearPrefillShare={() => setShareDraft(null)}
             onSaveProfile={handleSaveProfile}
             onNotificationsChanged={setSocialNotifCount}

@@ -35,6 +35,7 @@ export interface ProfilUtilisateur {
   socialHandle?: string;
   socialBio?: string;
   avatarDataUrl?: string;
+  socialProfileActivated?: boolean;
   sexe: Sexe;
   age: number;
   tailleCm: number;

@@ -29,6 +29,11 @@ export default defineConfig({
         lang: 'fr',
         start_url: '/',
         scope: '/',
+        capture_links: 'existing-client-navigate',
+        handle_links: 'preferred',
+        launch_handler: {
+          client_mode: ['navigate-existing', 'auto'],
+        },
         icons: [
           {
             src: '/pwa-192x192.png',
@@ -49,7 +54,7 @@ export default defineConfig({
             purpose: 'maskable',
           },
         ],
-      },
+      } as Record<string, unknown>,
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         cleanupOutdatedCaches: true,

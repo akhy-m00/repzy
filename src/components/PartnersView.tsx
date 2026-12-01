@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -7,16 +7,18 @@ import {
   Check,
   Download,
   Dumbbell,
+  Edit3,
   Flame,
   Paperclip,
+  Plus,
   RefreshCw,
   Save,
   Search,
   Send,
   Share2,
+  Sparkles,
   Trash2,
   Trophy,
-  User,
   UserPlus,
   Users,
   WifiOff,
@@ -53,6 +55,7 @@ import {
   type SocialNotificationItem,
 } from '../services/socialOnlineService';
 import { ActivityPhotoComposer } from './ActivityPhotoComposer';
+import { AvatarCropperModal } from './AvatarCropperModal';
 
 export interface ShareDraftPayload {
   postType: SharedPostType;
@@ -73,44 +76,14 @@ interface PartnersViewProps {
   plannedSessions: SeancePlanifiee[];
   prefillShare?: ShareDraftPayload | null;
   initialTab?: PartnersTab;
+  inviteHandle?: string | null;
+  isStandalone?: boolean;
+  onClearInviteHandle?: () => void;
   onClearPrefillShare?: () => void;
   onSaveProfile?: (next: ProfilUtilisateur) => Promise<void>;
   onNotificationsChanged?: (count: number) => void;
   onClose: () => void;
   onNotify?: (msg: string) => void;
-}
-
-async function compressAvatarFile(file: File): Promise<string> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Lecture impossible'));
-    reader.readAsDataURL(file);
-  });
-
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('Image invalide'));
-    el.src = dataUrl;
-  });
-
-  const size = 320;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return dataUrl;
-
-  const minSide = Math.min(img.naturalWidth, img.naturalHeight);
-  const sx = (img.naturalWidth - minSide) / 2;
-  const sy = (img.naturalHeight - minSide) / 2;
-  ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-  for (const q of [0.8, 0.65, 0.5]) {
-    const out = canvas.toDataURL('image/jpeg', q);
-    if (out.length <= 150_000) return out;
-  }
-  return canvas.toDataURL('image/jpeg', 0.4);
 }
 
 const AthleteAvatar: React.FC<{
@@ -147,6 +120,9 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   plannedSessions,
   prefillShare,
   initialTab,
+  inviteHandle,
+  isStandalone = false,
+  onClearInviteHandle,
   onClearPrefillShare,
   onSaveProfile,
   onNotificationsChanged,
@@ -154,7 +130,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   onNotify,
 }) => {
   const [subTab, setSubTab] = useState<PartnersTab>(() =>
-    prefillShare ? 'share' : initialTab ?? 'feed'
+    prefillShare ? 'share' : inviteHandle ? 'friends' : initialTab ?? 'feed'
   );
   const [onlineStatus, setOnlineStatus] = useState(() =>
     getOnlineSocialStatus()
@@ -168,6 +144,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const [followers, setFollowers] = useState<OnlineAthlete[]>([]);
   const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
   const [feedPosts, setFeedPosts] = useState<SharedPostRecord[]>([]);
+  const [myOwnPosts, setMyOwnPosts] = useState<SharedPostRecord[]>([]);
   const [respectedPostIds, setRespectedPostIds] = useState<Set<string>>(
     new Set()
   );
@@ -175,10 +152,32 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     []
   );
 
-  // Recherche potes
-  const [searchQuery, setSearchQuery] = useState('');
+  // Recherche potes & invitation WhatsApp
+  const [searchQuery, setSearchQuery] = useState(() =>
+    inviteHandle ? `@${inviteHandle.replace(/^@+/, '')}` : ''
+  );
   const [searchResults, setSearchResults] = useState<OnlineAthlete[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchRetryTick, setSearchRetryTick] = useState(0);
+  const [justFollowedIds, setJustFollowedIds] = useState<Set<string>>(
+    new Set()
+  );
+  const [invitedAthlete, setInvitedAthlete] = useState<OnlineAthlete | null>(
+    null
+  );
+  const [loadingInvitedAthlete, setLoadingInvitedAthlete] = useState(false);
+
+  // Modales natives & rognage circulaire
+  const [cropperSource, setCropperSource] = useState<string | null>(null);
+  const [cropperAutoSave, setCropperAutoSave] = useState<boolean>(false);
+  const [editProfileOpen, setEditProfileOpen] = useState<boolean>(false);
+  const [connectionsModalTab, setConnectionsModalTab] = useState<
+    'followers' | 'following' | null
+  >(null);
+  const myPostsSectionRef = useRef<HTMLElement | null>(null);
+  const editProfileDialogRef = useRef<HTMLDialogElement | null>(null);
+  const connectionsDialogRef = useRef<HTMLDialogElement | null>(null);
 
   // Fiche profil athlète (modal)
   const [selectedAthlete, setSelectedAthlete] = useState<OnlineAthlete | null>(
@@ -306,6 +305,12 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     ]
   );
 
+  // État d'activation du profil public (État 1: config initiale vs État 2: page Profil dynamique)
+  const isProfileActivated = Boolean(
+    profile?.socialProfileActivated ||
+      (profile?.socialHandle && profile.socialHandle.trim().length >= 3)
+  );
+
   // Édition "Mon Profil"
   const [handleDraft, setHandleDraft] = useState<string>(myHandle);
   const [bioDraft, setBioDraft] = useState<string>(profile.socialBio ?? '');
@@ -314,6 +319,13 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   );
   const [savingProfile, setSavingProfile] = useState(false);
   const [handleError, setHandleError] = useState<string | null>(null);
+  const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
+  const [handleAvailability, setHandleAvailability] = useState<
+    'idle' | 'checking' | 'available' | 'taken' | 'error'
+  >('idle');
+
+  const myAthleteRef = useRef<OnlineAthlete>(myAthlete);
+  myAthleteRef.current = myAthlete;
 
   useEffect(() => {
     setHandleDraft(myHandle);
@@ -323,6 +335,94 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     setBioDraft(profile.socialBio ?? '');
     setAvatarDraft(profile.avatarDataUrl ?? null);
   }, [profile.socialBio, profile.avatarDataUrl]);
+
+  // Vérification en direct de la disponibilité du @pseudo (État 1 & Modale d'édition)
+  useEffect(() => {
+    const isEditingHandle =
+      (!isProfileActivated && subTab === 'profile') || editProfileOpen;
+    if (!isEditingHandle) {
+      setHandleAvailability('idle');
+      return;
+    }
+
+    const formatted = formatCustomHandle(handleDraft);
+    if (formatted.length < 4) {
+      setHandleAvailability('idle');
+      return;
+    }
+
+    if (isProfileActivated && formatted === myHandle) {
+      setHandleAvailability('available');
+      return;
+    }
+
+    if (!onlineStatus.ready) {
+      setHandleAvailability('idle');
+      return;
+    }
+
+    let active = true;
+    setHandleAvailability('checking');
+    const timer = window.setTimeout(async () => {
+      try {
+        const available = await socialOnlineService.isHandleAvailable(
+          formatted,
+          myId
+        );
+        if (!active) return;
+        setHandleAvailability(available ? 'available' : 'taken');
+      } catch {
+        if (!active) return;
+        setHandleAvailability('error');
+      }
+    }, 350);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    handleDraft,
+    isProfileActivated,
+    subTab,
+    editProfileOpen,
+    myHandle,
+    myId,
+    onlineStatus.ready,
+  ]);
+
+  // Gestion native <dialog> pour Modifier le profil & Abonnés/Abonnements (avec fallback Safari light-dismiss)
+  useEffect(() => {
+    const dialog = editProfileDialogRef.current;
+    if (!dialog) return;
+    if (editProfileOpen) {
+      if (!dialog.open) {
+        try {
+          dialog.showModal();
+        } catch {
+          // Ignore if already open
+        }
+      }
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [editProfileOpen]);
+
+  useEffect(() => {
+    const dialog = connectionsDialogRef.current;
+    if (!dialog) return;
+    if (connectionsModalTab) {
+      if (!dialog.open) {
+        try {
+          dialog.showModal();
+        } catch {
+          // Ignore if already open
+        }
+      }
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [connectionsModalTab]);
 
   // Index rapide des athlètes connus pour afficher les avatars dans le fil
   const knownAthletesById = useMemo(() => {
@@ -371,7 +471,13 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     setLoading(true);
     setErrorNotice(null);
     try {
-      await socialOnlineService.syncMyAthleteProfile(myAthlete);
+      // Ne bloque jamais la recherche d'amis ni le fil si la synchro profil échoue
+      try {
+        await socialOnlineService.syncMyAthleteProfile(myAthleteRef.current);
+      } catch {
+        // Ignore transient profile sync error here; explicit errors appear on manual save
+      }
+
       const flushed = await socialOnlineService.flushPendingPosts(myId);
       const {
         following: loadedFollowing,
@@ -383,35 +489,69 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       setFollowers(loadedFollowers);
       setFollowingIds(new Set(ids));
 
-      const posts = await socialOnlineService.getFeedPosts([myId, ...ids]);
+      const [posts, ownPosts, initialAthletes, unreadNotifs] = await Promise.all([
+        socialOnlineService.getFeedPosts([myId, ...ids]),
+        socialOnlineService.getPostsByAuthor(myId),
+        socialOnlineService.searchAthletes('', myId),
+        socialOnlineService.fetchUnreadNotifications(myId),
+      ]);
       setFeedPosts(posts);
+      setMyOwnPosts(ownPosts);
       if (flushed.length > 0) {
         onNotify?.(
           `${flushed.length} publication${flushed.length > 1 ? 's' : ''} en attente synchronisée${flushed.length > 1 ? 's' : ''} !`
         );
       }
 
-      const [initialAthletes, unreadNotifs] = await Promise.all([
-        socialOnlineService.searchAthletes('', myId),
-        socialOnlineService.fetchUnreadNotifications(myId),
-      ]);
       setSearchResults(initialAthletes);
+      setSearchError(null);
       setNotifications(unreadNotifs);
       onNotificationsChanged?.(unreadNotifs.length);
-    } catch {
+    } catch (err) {
       setErrorNotice(
-        'Synchronisation momentanément indisponible. Vérifie ta connexion et réessaie.'
+        err instanceof Error && err.message
+          ? `Synchronisation impossible : ${err.message}`
+          : 'Synchronisation momentanément indisponible. Vérifie ta connexion et réessaie.'
       );
     } finally {
       setLoading(false);
     }
-  }, [myAthlete, myId, onNotify, onNotificationsChanged]);
+  }, [myId, onNotify, onNotificationsChanged]);
 
   useEffect(() => {
     if (onlineStatus.ready) {
       void syncAndLoadOnlineData();
     }
   }, [onlineStatus.ready, syncAndLoadOnlineData]);
+
+  // Résolution immédiate de l'ami invité via ?invite=pseudo
+  useEffect(() => {
+    if (!inviteHandle) {
+      setInvitedAthlete(null);
+      return;
+    }
+    setSubTab('friends');
+    setSearchQuery(`@${inviteHandle.replace(/^@+/, '')}`);
+    if (!onlineStatus.ready) return;
+
+    let active = true;
+    setLoadingInvitedAthlete(true);
+    void socialOnlineService
+      .findAthleteByHandle(inviteHandle, myId)
+      .then((found) => {
+        if (active) setInvitedAthlete(found);
+      })
+      .catch(() => {
+        if (active) setInvitedAthlete(null);
+      })
+      .finally(() => {
+        if (active) setLoadingInvitedAthlete(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [inviteHandle, onlineStatus.ready, myId]);
 
   // Écoute temps réel des nouveaux abonnés et réactions Respect
   useEffect(() => {
@@ -439,26 +579,62 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     });
   }, [onlineStatus.ready, myId, followingIds]);
 
-  // Recherche instantanée de potes
+  // Recherche instantanée de potes + athlètes récemment inscrits par défaut
   useEffect(() => {
-    if (!onlineStatus.ready || subTab !== 'friends') return;
+    if (subTab !== 'friends') return;
+    if (!onlineStatus.ready) {
+      setSearchError(
+        !onlineStatus.isOnline
+          ? 'Tu es hors-ligne. Connecte-toi à internet pour rechercher tes potes.'
+          : 'Service de recherche momentanément indisponible.'
+      );
+      return;
+    }
+
     let active = true;
+    setSearchError(null);
+    const delay = searchQuery.trim().length === 0 ? 0 : 220;
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
         const res = await socialOnlineService.searchAthletes(searchQuery, myId);
-        if (active) setSearchResults(res);
-      } catch {
-        // Ignore transient search error
+        if (active) {
+          setSearchResults(res);
+          setSearchError(null);
+        }
+      } catch (err) {
+        if (active) {
+          setSearchError(
+            err instanceof Error && err.message
+              ? `Échec de la recherche : ${err.message}`
+              : 'Impossible de charger les athlètes pour le moment.'
+          );
+        }
       } finally {
         if (active) setSearching(false);
       }
-    }, 300);
+    }, delay);
+
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, onlineStatus.ready, subTab, myId]);
+  }, [
+    searchQuery,
+    onlineStatus.ready,
+    onlineStatus.isOnline,
+    subTab,
+    myId,
+    searchRetryTick,
+  ]);
+
+  // Mise à jour en direct si un pote crée son profil pendant que l'onglet Potes est ouvert
+  useEffect(() => {
+    if (!onlineStatus.ready || subTab !== 'friends') return;
+    return socialOnlineService.subscribeToAthletesDirectory(() => {
+      setSearchRetryTick((t) => t + 1);
+    });
+  }, [onlineStatus.ready, subTab]);
 
   // Ouverture de la fiche profil d'un athlète
   const handleOpenAthleteProfile = async (athlete: OnlineAthlete) => {
@@ -483,21 +659,43 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   };
 
   const handleToggleFollow = async (target: OnlineAthlete) => {
-    if (!onlineStatus.ready) return;
+    if (!onlineStatus.ready) {
+      onNotify?.('Connecte-toi à internet pour t’abonner à tes potes.');
+      return;
+    }
     const isAlreadyFollowing = followingIds.has(target.id);
+    const prevIds = new Set(followingIds);
+    const prevFollowing = following;
+
+    const nextIds = new Set(followingIds);
+    if (isAlreadyFollowing) {
+      nextIds.delete(target.id);
+      setFollowingIds(nextIds);
+      setFollowing((prev) => prev.filter((a) => a.id !== target.id));
+    } else {
+      nextIds.add(target.id);
+      setFollowingIds(nextIds);
+      setFollowing((prev) =>
+        prev.some((a) => a.id === target.id) ? prev : [target, ...prev]
+      );
+      setJustFollowedIds((prev) => new Set(prev).add(target.id));
+      window.setTimeout(() => {
+        setJustFollowedIds((prev) => {
+          const copy = new Set(prev);
+          copy.delete(target.id);
+          return copy;
+        });
+      }, 650);
+    }
+
     try {
-      const nextIds = new Set(followingIds);
       if (isAlreadyFollowing) {
         await socialOnlineService.unfollowAthlete(myId, target.id);
-        nextIds.delete(target.id);
-        setFollowingIds(nextIds);
-        setFollowing((prev) => prev.filter((a) => a.id !== target.id));
       } else {
-        await socialOnlineService.followAthlete(myId, target.id);
-        nextIds.add(target.id);
-        setFollowingIds(nextIds);
-        setFollowing((prev) =>
-          prev.some((a) => a.id === target.id) ? prev : [target, ...prev]
+        await socialOnlineService.followAthlete(
+          myId,
+          target.id,
+          myAthleteRef.current
         );
         setNotifications((prev) =>
           prev.map((n) =>
@@ -506,6 +704,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
               : n
           )
         );
+        onNotify?.(`Tu suis maintenant ${formatDisplayHandle(target.handle)} ✓`);
       }
 
       // Recharge immédiatement le fil pour faire remonter les séances du pote suivi
@@ -514,8 +713,15 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         ...Array.from(nextIds),
       ]);
       setFeedPosts(updatedFeed);
-    } catch {
-      onNotify?.('Impossible de mettre à jour l’abonnement pour le moment.');
+    } catch (err) {
+      // Annule la mise à jour optimiste et affiche l'erreur explicitement
+      setFollowingIds(prevIds);
+      setFollowing(prevFollowing);
+      onNotify?.(
+        err instanceof Error && err.message
+          ? `Erreur d’abonnement : ${err.message}`
+          : 'Impossible de mettre à jour l’abonnement pour le moment.'
+      );
     }
   };
 
@@ -548,6 +754,9 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     const nextCount = (post.respect_count ?? 0) + 1;
     setRespectedPostIds((prev) => new Set(prev).add(post.id));
     setFeedPosts((prev) =>
+      prev.map((p) => (p.id === post.id ? { ...p, respect_count: nextCount } : p))
+    );
+    setMyOwnPosts((prev) =>
       prev.map((p) => (p.id === post.id ? { ...p, respect_count: nextCount } : p))
     );
     setSelectedAthletePosts((prev) =>
@@ -707,6 +916,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
 
       if (created) {
         setFeedPosts((prev) => [created, ...prev]);
+        setMyOwnPosts((prev) => [created, ...prev]);
         setPostNote('');
         setAttachmentName(null);
         setAttachmentData(null);
@@ -759,6 +969,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
 
     if (created) {
       setFeedPosts((prev) => [created, ...prev]);
+      setMyOwnPosts((prev) => [created, ...prev]);
       setShowPhotoStudio(false);
       setPostNote('');
       onClearPrefillShare?.();
@@ -772,9 +983,14 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     try {
       await socialOnlineService.deleteOwnPost(post.id, myId);
       setFeedPosts((prev) => prev.filter((p) => p.id !== post.id));
+      setMyOwnPosts((prev) => prev.filter((p) => p.id !== post.id));
       onNotify?.('Publication supprimée.');
-    } catch {
-      onNotify?.('Impossible de supprimer cette publication pour le moment.');
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error && err.message
+          ? `Suppression impossible : ${err.message}`
+          : 'Impossible de supprimer cette publication pour le moment.'
+      );
     }
   };
 
@@ -803,12 +1019,21 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     }
   };
 
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    autoSave = false
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressAvatarFile(file);
-      setAvatarDraft(compressed);
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Lecture impossible'));
+        reader.readAsDataURL(file);
+      });
+      setCropperAutoSave(autoSave);
+      setCropperSource(dataUrl);
     } catch {
       onNotify?.('Impossible de charger cette photo de profil.');
     } finally {
@@ -816,9 +1041,43 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     }
   };
 
+  const handleCropConfirm = async (croppedDataUrl: string) => {
+    setCropperSource(null);
+    setAvatarDraft(croppedDataUrl);
+
+    if (cropperAutoSave && isProfileActivated) {
+      try {
+        const nextProfile: ProfilUtilisateur = {
+          ...profile,
+          avatarDataUrl: croppedDataUrl,
+          socialProfileActivated: true,
+        };
+        if (onSaveProfile) {
+          await onSaveProfile(nextProfile);
+        }
+        if (onlineStatus.ready) {
+          await socialOnlineService.syncMyAthleteProfile({
+            ...myAthleteRef.current,
+            avatar_data: croppedDataUrl,
+          });
+        }
+        onNotify?.('Photo de profil mise à jour !');
+      } catch (err) {
+        onNotify?.(
+          err instanceof Error && err.message
+            ? `Échec de synchronisation de l’avatar : ${err.message}`
+            : 'Avatar enregistré localement, mais synchronisation cloud impossible.'
+        );
+      }
+    }
+    setCropperAutoSave(false);
+  };
+
   const handleSaveSocialProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setHandleError(null);
+    setProfileSaveError(null);
+
     const formatted = formatCustomHandle(handleDraft);
     if (formatted.length < 4) {
       setHandleError('Choisis un @pseudo d’au moins 3 caractères.');
@@ -846,25 +1105,43 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         socialHandle: formatted,
         socialBio: bioDraft.trim().slice(0, 160),
         avatarDataUrl: avatarDraft ?? undefined,
+        socialProfileActivated: true,
       };
+
+      if (onlineStatus.ready) {
+        await socialOnlineService.syncMyAthleteProfile(
+          {
+            ...myAthleteRef.current,
+            handle: formatted,
+            bio: nextProfile.socialBio ?? '',
+            avatar_data: nextProfile.avatarDataUrl ?? null,
+          },
+          { strictHandle: true }
+        );
+      }
 
       if (onSaveProfile) {
         await onSaveProfile(nextProfile);
       }
 
-      if (onlineStatus.ready) {
-        await socialOnlineService.syncMyAthleteProfile({
-          ...myAthlete,
-          handle: formatted,
-          bio: nextProfile.socialBio ?? '',
-          avatar_data: nextProfile.avatarDataUrl ?? null,
-        });
-      }
-
       setHandleDraft(formatted);
-      onNotify?.(`Profil mis à jour (${formatted}) !`);
-    } catch {
-      onNotify?.('Impossible d’enregistrer les modifications.');
+      setEditProfileOpen(false);
+      onNotify?.(
+        onlineStatus.ready
+          ? `Profil activé et synchronisé (${formatted}) !`
+          : `Profil enregistré hors-ligne (${formatted}). Il sera visible par tes potes dès le retour du réseau.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Impossible d’enregistrer les modifications pour le moment.';
+      if (msg.toLowerCase().includes('pseudo')) {
+        setHandleError(msg);
+      } else {
+        setProfileSaveError(msg);
+      }
+      onNotify?.(msg);
     } finally {
       setSavingProfile(false);
     }
@@ -884,28 +1161,37 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   };
 
   const handleInviteFriend = async () => {
-    const shareText = `Rejoins-moi sur REPZY pour suivre nos séances, nos km et notre score hebdo ! Ajoute-moi avec mon pseudo : ${myHandle}`;
-    const shareUrl = 'https://repzy-rho.vercel.app/';
+    const cleanHandle = myHandle.replace(/^@+/, '').trim() || 'athlete';
+    const inviteUrl = `https://repzy-rho.vercel.app/?invite=${encodeURIComponent(cleanHandle)}`;
+    const whatsappMessage = `Rejoins-moi sur REPZY pour suivre nos séances, nos km et notre score hebdo ! Clique sur ce lien pour m’ajouter (${myHandle}) :\n${inviteUrl}`;
+    const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(whatsappMessage)}`;
+
+    try {
+      await navigator.clipboard.writeText(whatsappMessage);
+    } catch {
+      // Ignore clipboard denial on mobile
+    }
+
+    const popup = window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
+    if (popup) {
+      onNotify?.(`Invitation WhatsApp prête pour ${myHandle} !`);
+      return;
+    }
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
           title: 'REPZY — Rejoins-moi sur le suivi sportif',
-          text: shareText,
-          url: shareUrl,
+          text: `Rejoins-moi sur REPZY (${myHandle}) !`,
+          url: inviteUrl,
         });
         return;
       } catch {
-        // Fallback clipboard
+        // Fallback already copied
       }
     }
 
-    try {
-      await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
-      onNotify?.(`Lien d’invitation + ${myHandle} copiés !`);
-    } catch {
-      onNotify?.(`Partage ton pseudo : ${myHandle} sur ${shareUrl}`);
-    }
+    onNotify?.(`Lien d’invitation copié : ${inviteUrl}`);
   };
 
   // Classement hebdomadaire (Moi + mes abonnements, borné au Top 50)
@@ -1012,6 +1298,30 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       {/* Zone centrale défilante */}
       <main className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain pb-[max(2rem,env(safe-area-inset-bottom))]">
         <div className="max-w-2xl w-full mx-auto px-4 pt-4 space-y-4">
+          {/* Bandeau mobile d'invitation WhatsApp si ouvert dans le navigateur plutôt que la PWA */}
+          {!isStandalone && inviteHandle && (
+            <div className="p-3.5 rounded-2xl bg-[#080808] border border-[#4EE388]/60 flex items-start justify-between gap-2.5 text-xs animate-repzy-enter shadow-[0_0_20px_rgba(78,227,136,0.12)]">
+              <p className="text-white leading-snug">
+                Tu as déjà installé REPZY ? Ouvre directement l’application sur
+                ton écran d’accueil pour retrouver{' '}
+                <strong className="text-[#4EE388]">
+                  @{inviteHandle.replace(/^@+/, '')}
+                </strong>
+                .
+              </p>
+              {onClearInviteHandle && (
+                <button
+                  type="button"
+                  onClick={onClearInviteHandle}
+                  aria-label="Fermer le bandeau d’invitation"
+                  className="w-7 h-7 rounded-lg bg-[#121212] border border-[#1C1C1C] text-[#A1A1AA] hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Badge discret uniquement lorsque l'appareil est hors-ligne */}
           {!onlineStatus.isOnline && (
             <div className="px-3.5 py-2.5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--warning)]/40 flex items-center gap-2.5 text-xs">
@@ -1386,6 +1696,95 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
            * ================================================================ */}
           {subTab === 'friends' && (
             <div className="space-y-4">
+              {/* Carte mise en avant si arrivé depuis un lien d'invitation ?invite=pseudo */}
+              {inviteHandle && (
+                <section className="p-4 rounded-2xl bg-[#080808] border border-[#4EE388] space-y-3 animate-repzy-enter shadow-[0_0_24px_rgba(78,227,136,0.14)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-[#4EE388] flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Invitation reçue de @{inviteHandle.replace(/^@+/, '')}
+                    </p>
+                    {onClearInviteHandle && (
+                      <button
+                        type="button"
+                        onClick={onClearInviteHandle}
+                        aria-label="Fermer"
+                        className="w-7 h-7 rounded-lg bg-[#121212] border border-[#1C1C1C] text-[#A1A1AA] hover:text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {loadingInvitedAthlete ? (
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Recherche du profil @{inviteHandle.replace(/^@+/, '')}…
+                    </p>
+                  ) : invitedAthlete ? (
+                    <div className="flex items-center justify-between gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenAthleteProfile(invitedAthlete)}
+                        className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
+                      >
+                        <AthleteAvatar
+                          firstName={invitedAthlete.first_name}
+                          lastName={invitedAthlete.last_name}
+                          avatarData={invitedAthlete.avatar_data}
+                          sizeClass="w-11 h-11 text-xs"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-extrabold truncate text-white">
+                            {invitedAthlete.first_name} {invitedAthlete.last_name}
+                          </p>
+                          <p className="text-[11px] text-[#A1A1AA] truncate tabular-nums">
+                            <span className="text-[#4EE388] font-bold">
+                              {formatDisplayHandle(invitedAthlete.handle)}
+                            </span>{' '}
+                            · Score <strong>{invitedAthlete.weekly_score}/100</strong>
+                          </p>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleFollow(invitedAthlete)}
+                        className={`min-h-10 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 repzy-press cursor-pointer ${
+                          justFollowedIds.has(invitedAthlete.id)
+                            ? 'repzy-set-checked'
+                            : ''
+                        } ${
+                          followingIds.has(invitedAthlete.id)
+                            ? 'bg-[var(--bg-main)] border border-[var(--accent)] text-[var(--accent)]'
+                            : 'bg-[#4EE388] text-black'
+                        }`}
+                      >
+                        {followingIds.has(invitedAthlete.id) ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 stroke-[2.8]" />
+                            Abonné ✓
+                          </>
+                        ) : (
+                          <>
+                            <UserPlus className="w-3.5 h-3.5" />
+                            S’abonner
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Profil{' '}
+                      <strong className="text-white">
+                        @{inviteHandle.replace(/^@+/, '')}
+                      </strong>{' '}
+                      introuvable pour le moment. Vérifie ci-dessous ou demande-lui
+                      d’activer son profil sur REPZY.
+                    </p>
+                  )}
+                </section>
+              )}
+
               {/* Barre de recherche instantanée (16px anti-zoom iOS) */}
               <div className="relative">
                 <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1409,27 +1808,45 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                 )}
               </div>
 
-              {/* Résultats de recherche */}
+              {searchError && (
+                <div className="p-3 rounded-xl bg-[var(--danger)]/10 border border-[var(--danger)]/40 flex items-center justify-between gap-2 text-xs text-[var(--danger)]">
+                  <p className="font-semibold">{searchError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setSearchRetryTick((t) => t + 1)}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--bg-main)] border border-[var(--danger)]/40 font-bold shrink-0 cursor-pointer"
+                  >
+                    Réessayer
+                  </button>
+                </div>
+              )}
+
+              {/* Résultats de recherche / Athlètes récemment inscrits */}
               <section className="space-y-2">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
                   {searching
-                    ? 'Recherche…'
-                    : `Athlètes REPZY (${searchResults.length})`}
+                    ? 'Recherche en cours…'
+                    : searchQuery.trim().length > 0
+                      ? `Résultats (${searchResults.length})`
+                      : `Athlètes récemment inscrits sur REPZY (${searchResults.length})`}
                 </p>
 
                 {searchResults.length === 0 ? (
                   <div className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] text-center">
                     {onlineStatus.ready
-                      ? 'Aucun athlète trouvé. Invite tes potes avec le bouton ci-dessous !'
+                      ? searchQuery.trim().length > 0
+                        ? `Aucun athlète trouvé pour « ${searchQuery.trim()} ». Essaie son prénom ou invite-le ci-dessous !`
+                        : 'Aucun autre athlète inscrit pour le moment. Invite tes potes sur WhatsApp !'
                       : 'Connecte-toi à internet pour rechercher des athlètes REPZY.'}
                   </div>
                 ) : (
                   searchResults.map((athlete) => {
                     const isFollowing = followingIds.has(athlete.id);
+                    const justFollowed = justFollowedIds.has(athlete.id);
                     return (
                       <div
                         key={athlete.id}
-                        className="p-3.5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-between gap-2.5"
+                        className="p-3.5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-between gap-2.5 animate-repzy-enter"
                       >
                         <button
                           type="button"
@@ -1459,7 +1876,9 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleToggleFollow(athlete)}
-                          className={`min-h-10 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
+                          className={`min-h-10 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 repzy-press cursor-pointer ${
+                            justFollowed ? 'repzy-set-checked' : ''
+                          } ${
                             isFollowing
                               ? 'bg-[var(--bg-main)] border border-[var(--accent)] text-[var(--accent)]'
                               : 'bg-[#4EE388] text-black'
@@ -1731,183 +2150,447 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           )}
 
           {/* ================================================================
-           * ONGLET 4 : MON PROFIL ATHLÈTE (@PSEUDO, AVATAR, BIO & GALERIE)
+           * ONGLET 4 : MON PROFIL ATHLÈTE (ÉTAT 1 CONFIG vs ÉTAT 2 DYNAMIQUE)
            * ================================================================ */}
           {subTab === 'profile' && (
-            <div className="space-y-4">
-              <form
-                onSubmit={handleSaveSocialProfile}
-                className="repzy-card p-4 space-y-4"
-              >
-                <div className="flex items-center gap-3.5">
-                  <AthleteAvatar
-                    firstName={firstName}
-                    lastName={lastName}
-                    avatarData={avatarDraft}
-                    sizeClass="w-16 h-16 text-lg"
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <h2 className="text-base font-black truncate">{fullName}</h2>
-                    <p className="text-xs font-bold text-[var(--accent)] truncate">
-                      {myHandle} · {profile.morphologie}
+            <div className="space-y-4 animate-repzy-enter">
+              {!isProfileActivated ? (
+                /* ÉTAT 1 : CONFIGURATION INITIALE (disparaît dès que le profil est activé) */
+                <form
+                  onSubmit={handleSaveSocialProfile}
+                  className="repzy-card p-5 space-y-4"
+                >
+                  <div className="space-y-1">
+                    <h2 className="text-base font-black">
+                      Configure ton profil public REPZY
+                    </h2>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Choisis ta photo, ton @pseudo unique et ta bio pour que tes
+                      potes puissent te retrouver instantanément.
                     </p>
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <label className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer hover:border-[var(--accent)] transition">
-                        <Camera className="w-3.5 h-3.5 text-[var(--accent)]" />
-                        Photo de profil
+                  </div>
+
+                  {/* Avatar + déclencheur rognage circulaire */}
+                  <div className="flex items-center gap-4">
+                    <div className="relative shrink-0">
+                      <AthleteAvatar
+                        firstName={firstName}
+                        lastName={lastName}
+                        avatarData={avatarDraft}
+                        sizeClass="w-20 h-20 text-xl"
+                      />
+                      <label
+                        aria-label="Choisir une photo de profil"
+                        className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#4EE388] text-black flex items-center justify-center shadow-lg cursor-pointer repzy-press"
+                      >
+                        <Camera className="w-4 h-4" />
                         <input
                           type="file"
                           accept="image/*"
-                          onChange={handleAvatarUpload}
+                          onChange={(e) => void handleAvatarUpload(e, false)}
                           className="hidden"
                         />
                       </label>
-                      {avatarDraft && (
-                        <button
-                          type="button"
-                          onClick={() => setAvatarDraft(null)}
-                          className="px-2 py-1.5 rounded-lg text-[11px] font-bold text-[var(--danger)] inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Retirer
-                        </button>
-                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p className="text-sm font-extrabold truncate">{fullName}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="px-3 py-1.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:border-[var(--accent)] transition">
+                          <Camera className="w-3.5 h-3.5 text-[var(--accent)]" />
+                          {avatarDraft ? 'Recadrer / Changer' : 'Ajouter une photo'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleAvatarUpload(e, false)}
+                            className="hidden"
+                          />
+                        </label>
+                        {avatarDraft && (
+                          <button
+                            type="button"
+                            onClick={() => setAvatarDraft(null)}
+                            className="px-2 py-1.5 rounded-lg text-[11px] font-bold text-[var(--danger)] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Retirer
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {/* Statistiques rapides de mon profil */}
-                <div className="grid grid-cols-4 gap-2 text-center tabular-nums">
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                    <p className="text-sm font-black text-[var(--accent)]">
-                      {myWeeklyScore.score}
-                    </p>
-                    <p className="text-[10px] text-[var(--text-secondary)]">
-                      Score/100
-                    </p>
+                  {/* @pseudo avec vérification en direct */}
+                  <div>
+                    <label
+                      htmlFor="social-handle-setup"
+                      className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+                    >
+                      Mon @pseudo unique
+                    </label>
+                    <input
+                      id="social-handle-setup"
+                      type="text"
+                      required
+                      value={handleDraft}
+                      onChange={(e) => {
+                        setHandleError(null);
+                        setProfileSaveError(null);
+                        setHandleDraft(e.target.value);
+                      }}
+                      placeholder="@monpseudo"
+                      className="repzy-input text-base"
+                    />
+                    <div className="flex items-center justify-between gap-2 mt-1 text-[11px]">
+                      <span className="text-[var(--text-muted)]">
+                        Aperçu :{' '}
+                        <strong className="text-[var(--accent)]">
+                          {formatCustomHandle(handleDraft) || '@...'}
+                        </strong>
+                      </span>
+                      {handleAvailability === 'checking' && (
+                        <span className="text-[var(--text-muted)] font-semibold">
+                          Vérification…
+                        </span>
+                      )}
+                      {handleAvailability === 'available' && (
+                        <span className="text-[#4EE388] font-bold">
+                          ✓ Disponible
+                        </span>
+                      )}
+                      {handleAvailability === 'taken' && (
+                        <span className="text-[var(--danger)] font-bold">
+                          ✗ Déjà pris
+                        </span>
+                      )}
+                    </div>
+                    {handleError && (
+                      <p className="text-xs font-semibold text-[var(--danger)] mt-1">
+                        {handleError}
+                      </p>
+                    )}
                   </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                    <p className="text-sm font-black">
-                      {safeWorkouts.length + safeCardioSessions.length}
-                    </p>
-                    <p className="text-[10px] text-[var(--text-secondary)]">
-                      Séances
-                    </p>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                    <p className="text-sm font-black">{myTotalKm.toFixed(1)}</p>
-                    <p className="text-[10px] text-[var(--text-secondary)]">
-                      Km
-                    </p>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                    <p className="text-sm font-black">{followers.length}</p>
-                    <p className="text-[10px] text-[var(--text-secondary)]">
-                      Abonnés
-                    </p>
-                  </div>
-                </div>
 
-                {/* Personnalisation du @pseudo */}
-                <div>
-                  <label
-                    htmlFor="social-handle-input"
-                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
-                  >
-                    Mon @pseudo unique
-                  </label>
-                  <input
-                    id="social-handle-input"
-                    type="text"
-                    value={handleDraft}
-                    onChange={(e) => {
-                      setHandleError(null);
-                      setHandleDraft(e.target.value);
-                    }}
-                    placeholder="@monpseudo"
-                    className="repzy-input text-base"
-                  />
-                  <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                    Aperçu :{' '}
-                    <span className="text-[var(--accent)] font-bold">
-                      {formatCustomHandle(handleDraft)}
-                    </span>
-                  </p>
-                  {handleError && (
-                    <p className="text-xs font-semibold text-[var(--danger)] mt-1">
-                      {handleError}
-                    </p>
-                  )}
-                </div>
-
-                {/* Bio / Devise */}
-                <div>
-                  <label
-                    htmlFor="social-bio-input"
-                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
-                  >
-                    Bio / Objectif sportif
-                  </label>
-                  <textarea
-                    id="social-bio-input"
-                    rows={2}
-                    maxLength={160}
-                    placeholder="ex. Objectif 10 km sous 45 min & prise de masse propre"
-                    value={bioDraft}
-                    onChange={(e) => setBioDraft(e.target.value)}
-                    className="repzy-input text-base min-h-20"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={savingProfile}
-                  className="repzy-btn-primary w-full min-h-12 text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="w-4 h-4" />
-                  {savingProfile
-                    ? 'Enregistrement…'
-                    : 'Enregistrer mon profil'}
-                </button>
-              </form>
-
-              {/* Galerie de mes Photos Finish */}
-              <section className="space-y-2.5">
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)] px-1 flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  Ma Galerie Photo Finish ({myPhotoPosts.length})
-                </h3>
-                {myPhotoPosts.length === 0 ? (
-                  <div className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] text-center">
-                    Aucune Photo Finish publiée pour le moment. Va dans «
-                    Partager » après ta séance !
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {myPhotoPosts.map((p) => (
-                      <div
-                        key={p.key}
-                        className="rounded-2xl overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
+                  {/* Biographie courte */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label
+                        htmlFor="social-bio-setup"
+                        className="text-xs font-semibold text-[var(--text-secondary)]"
                       >
-                        <img
-                          src={p.imageDataUrl}
-                          alt={p.title}
-                          loading="lazy"
-                          className="w-full h-44 object-cover"
-                        />
-                        <div className="p-2">
-                          <p className="text-[11px] font-bold truncate">
-                            {p.title}
-                          </p>
-                          <p className="text-[10px] text-[var(--text-muted)] tabular-nums">
-                            {p.dateISO}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
+                        Biographie sportive (optionnel)
+                      </label>
+                      <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                        {bioDraft.length}/160
+                      </span>
+                    </div>
+                    <textarea
+                      id="social-bio-setup"
+                      rows={2}
+                      maxLength={160}
+                      placeholder="ex. Objectif 10 km sous 45 min & prise de masse propre"
+                      value={bioDraft}
+                      onChange={(e) => setBioDraft(e.target.value)}
+                      className="repzy-input text-base min-h-20"
+                    />
                   </div>
-                )}
-              </section>
+
+                  {profileSaveError && (
+                    <div className="p-3 rounded-xl bg-[var(--danger)]/10 border border-[var(--danger)]/40 text-xs font-semibold text-[var(--danger)]">
+                      {profileSaveError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingProfile || handleAvailability === 'taken'}
+                    className="repzy-btn-primary w-full min-h-12 text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    {savingProfile ? 'Activation…' : 'Activer mon profil'}
+                  </button>
+                </form>
+              ) : (
+                /* ÉTAT 2 : VUE PROFIL ATHLÈTE DYNAMIQUE (façon Instagram / Strava) */
+                <>
+                  <section className="repzy-card p-5 space-y-4">
+                    {/* En-tête : Avatar circulaire net + Identité + Bio */}
+                    <div className="flex items-start gap-4">
+                      <div className="relative shrink-0">
+                        <AthleteAvatar
+                          firstName={firstName}
+                          lastName={lastName}
+                          avatarData={profile.avatarDataUrl ?? avatarDraft}
+                          sizeClass="w-20 h-20 text-xl"
+                        />
+                        <label
+                          aria-label="Changer ma photo de profil"
+                          title="Changer ma photo de profil"
+                          className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#4EE388] text-black flex items-center justify-center shadow-md cursor-pointer repzy-press"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => void handleAvatarUpload(e, true)}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h2 className="text-lg font-black truncate leading-tight">
+                          {fullName}
+                        </h2>
+                        <p className="text-xs font-extrabold text-[var(--accent)] truncate">
+                          {myHandle}
+                        </p>
+                        <p className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                          Score semaine{' '}
+                          <strong className="text-[var(--accent)]">
+                            {myWeeklyScore.score}/100
+                          </strong>{' '}
+                          · {myTotalKm.toFixed(1)} km
+                        </p>
+                        {profile.socialBio ? (
+                          <p className="text-xs text-[var(--text-primary)] leading-relaxed pt-1">
+                            {profile.socialBio}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-[var(--text-muted)] italic pt-1">
+                            Ajoute une bio sportive dans « Modifier le profil ».
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 3 compteurs dynamiques cliquables : Séances publiées, Abonnés, Abonnements */}
+                    <div className="grid grid-cols-3 gap-2 tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          myPostsSectionRef.current?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'start',
+                          })
+                        }
+                        className="p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--accent)]/60 text-center repzy-press cursor-pointer"
+                      >
+                        <p className="text-lg font-black text-[var(--text-primary)]">
+                          {myOwnPosts.length}
+                        </p>
+                        <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                          Séances publiées
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setConnectionsModalTab('followers')}
+                        className="p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--accent)]/60 text-center repzy-press cursor-pointer"
+                      >
+                        <p className="text-lg font-black text-[var(--accent)]">
+                          {followers.length}
+                        </p>
+                        <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                          Abonnés
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setConnectionsModalTab('following')}
+                        className="p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--accent)]/60 text-center repzy-press cursor-pointer"
+                      >
+                        <p className="text-lg font-black text-[var(--text-primary)]">
+                          {following.length}
+                        </p>
+                        <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                          Abonnements
+                        </p>
+                      </button>
+                    </div>
+
+                    {/* Actions discrètes : Modifier le profil + Inviter un pote */}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHandleDraft(myHandle);
+                          setBioDraft(profile.socialBio ?? '');
+                          setAvatarDraft(profile.avatarDataUrl ?? null);
+                          setHandleError(null);
+                          setProfileSaveError(null);
+                          setEditProfileOpen(true);
+                        }}
+                        className="flex-1 min-h-10 px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-xs font-bold inline-flex items-center justify-center gap-1.5 repzy-press cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        Modifier le profil
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleInviteFriend()}
+                        className="min-h-10 px-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-xs font-bold inline-flex items-center justify-center gap-1.5 repzy-press cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        Inviter
+                      </button>
+                    </div>
+                  </section>
+
+                  {/* Flux dynamique des publications de l'athlète */}
+                  <section ref={myPostsSectionRef} className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
+                        Mes publications ({myOwnPosts.length})
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('share')}
+                        className="px-3 py-1.5 rounded-xl bg-[#4EE388] text-black text-[11px] font-black inline-flex items-center gap-1 repzy-press cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5 stroke-[2.8]" />
+                        Publier
+                      </button>
+                    </div>
+
+                    {myOwnPosts.length === 0 ? (
+                      <div className="p-6 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-center space-y-3">
+                        <p className="text-xs font-bold">
+                          Aucune séance publiée sur ton profil pour le moment
+                        </p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Partage ta dernière séance ou une Photo Finish avec tes
+                          abonnés en 1 clic.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setSubTab('share')}
+                          className="repzy-btn-primary px-4 py-2 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          Publier ma première séance
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {myOwnPosts.map((post, idx) => (
+                          <article
+                            key={post.id}
+                            className={`p-3.5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2.5 animate-repzy-enter stagger-${Math.min(5, idx + 1)}`}
+                          >
+                            {post.image_data && (
+                              <div className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-black">
+                                <img
+                                  src={post.image_data}
+                                  alt={post.title}
+                                  loading="lazy"
+                                  className="w-full max-h-80 object-contain mx-auto block"
+                                />
+                              </div>
+                            )}
+
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <h4 className="text-sm font-extrabold truncate">
+                                  {post.title}
+                                </h4>
+                                <p className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                                  {(post.created_at ?? '').slice(0, 10)}
+                                </p>
+                              </div>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[10px] font-bold text-[var(--accent)] shrink-0">
+                                {post.post_type === 'cardio' ? (
+                                  <Activity className="w-3 h-3" />
+                                ) : (
+                                  <Dumbbell className="w-3 h-3" />
+                                )}
+                                {post.post_type === 'cardio'
+                                  ? 'Cardio'
+                                  : post.post_type === 'workout'
+                                    ? 'Muscu'
+                                    : post.post_type === 'file'
+                                      ? 'Fichier'
+                                      : 'Note'}
+                              </span>
+                            </div>
+
+                            {post.summary && (
+                              <p className="text-xs font-semibold text-[var(--accent)] tabular-nums">
+                                {post.summary}
+                              </p>
+                            )}
+                            {post.note && (
+                              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                                {post.note}
+                              </p>
+                            )}
+
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[var(--accent)] tabular-nums">
+                                <Flame className="w-3.5 h-3.5 fill-current" />
+                                {post.respect_count ?? 0} Respect
+                              </span>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleShareExternalPost(post)}
+                                  aria-label="Partager"
+                                  className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--accent)] repzy-press cursor-pointer"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteOwnPost(post)}
+                                  aria-label="Supprimer ma publication"
+                                  className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs text-[var(--danger)] inline-flex items-center gap-1 repzy-press cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Galerie hors-ligne si l'utilisateur a des Photos Finish sauvegardées localement */}
+                  {myPhotoPosts.length > 0 && (
+                    <section className="space-y-2.5">
+                      <h3 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)] px-1">
+                        Galerie Photo Finish ({myPhotoPosts.length})
+                      </h3>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {myPhotoPosts.map((p) => (
+                          <div
+                            key={p.key}
+                            className="rounded-2xl overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
+                          >
+                            <img
+                              src={p.imageDataUrl}
+                              alt={p.title}
+                              loading="lazy"
+                              className="w-full h-40 object-cover"
+                            />
+                            <div className="p-2">
+                              <p className="text-[11px] font-bold truncate">
+                                {p.title}
+                              </p>
+                              <p className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                                {p.dateISO}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>
@@ -2068,6 +2751,321 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* ================================================================
+       * MODAL : MODIFIER LE PROFIL (À LA DEMANDE DEPUIS ÉTAT 2)
+       * ================================================================ */}
+      <dialog
+        ref={editProfileDialogRef}
+        aria-labelledby="edit-profile-dialog-title"
+        onClose={() => setEditProfileOpen(false)}
+        onClick={(e) => {
+          const dialog = editProfileDialogRef.current;
+          if (!dialog || e.target !== dialog) return;
+          const r = dialog.getBoundingClientRect();
+          const inside =
+            e.clientX >= r.left &&
+            e.clientX <= r.right &&
+            e.clientY >= r.top &&
+            e.clientY <= r.bottom;
+          if (!inside) setEditProfileOpen(false);
+        }}
+        {...({ closedby: 'any' } as Record<string, unknown>)}
+        className="m-auto w-[calc(100%-2rem)] max-w-md bg-transparent p-0 border-0 text-[var(--text-primary)] outline-none"
+      >
+        {editProfileOpen && (
+          <form
+            onSubmit={handleSaveSocialProfile}
+            className="rounded-3xl bg-[#080808] border border-[var(--border-subtle)] p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h1
+                id="edit-profile-dialog-title"
+                className="text-base font-black text-white"
+              >
+                Modifier le profil
+              </h1>
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(false)}
+                aria-label="Fermer"
+                className="w-9 h-9 rounded-xl bg-[#121212] border border-[#1C1C1C] flex items-center justify-center text-[#A1A1AA] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3.5">
+              <AthleteAvatar
+                firstName={firstName}
+                lastName={lastName}
+                avatarData={avatarDraft}
+                sizeClass="w-16 h-16 text-lg"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="px-3 py-1.5 rounded-xl bg-[#121212] border border-[#1C1C1C] hover:border-[#4EE388] text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer">
+                  <Camera className="w-3.5 h-3.5 text-[#4EE388]" />
+                  Recadrer / Changer
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => void handleAvatarUpload(e, false)}
+                    className="hidden"
+                  />
+                </label>
+                {avatarDraft && (
+                  <button
+                    type="button"
+                    onClick={() => setAvatarDraft(null)}
+                    className="px-2 py-1.5 rounded-lg text-[11px] font-bold text-[var(--danger)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Retirer
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="edit-profile-handle"
+                className="block text-xs font-semibold text-[#A1A1AA] mb-1.5"
+              >
+                Mon @pseudo unique
+              </label>
+              <input
+                id="edit-profile-handle"
+                type="text"
+                required
+                value={handleDraft}
+                onChange={(e) => {
+                  setHandleError(null);
+                  setProfileSaveError(null);
+                  setHandleDraft(e.target.value);
+                }}
+                placeholder="@monpseudo"
+                className="repzy-input text-base"
+              />
+              <div className="flex items-center justify-between gap-2 mt-1 text-[11px]">
+                <span className="text-[#71717A]">
+                  Aperçu :{' '}
+                  <strong className="text-[#4EE388]">
+                    {formatCustomHandle(handleDraft) || '@...'}
+                  </strong>
+                </span>
+                {handleAvailability === 'checking' && (
+                  <span className="text-[#A1A1AA]">Vérification…</span>
+                )}
+                {handleAvailability === 'available' && (
+                  <span className="text-[#4EE388] font-bold">✓ Disponible</span>
+                )}
+                {handleAvailability === 'taken' && (
+                  <span className="text-[var(--danger)] font-bold">
+                    ✗ Déjà pris
+                  </span>
+                )}
+              </div>
+              {handleError && (
+                <p className="text-xs font-semibold text-[var(--danger)] mt-1">
+                  {handleError}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="edit-profile-bio"
+                  className="text-xs font-semibold text-[#A1A1AA]"
+                >
+                  Bio / Objectif sportif
+                </label>
+                <span className="text-[10px] text-[#71717A] tabular-nums">
+                  {bioDraft.length}/160
+                </span>
+              </div>
+              <textarea
+                id="edit-profile-bio"
+                rows={3}
+                maxLength={160}
+                placeholder="ex. Objectif 10 km sous 45 min & prise de masse propre"
+                value={bioDraft}
+                onChange={(e) => setBioDraft(e.target.value)}
+                className="repzy-input text-base min-h-20"
+              />
+            </div>
+
+            {profileSaveError && (
+              <div className="p-3 rounded-xl bg-[var(--danger)]/10 border border-[var(--danger)]/40 text-xs font-semibold text-[var(--danger)]">
+                {profileSaveError}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(false)}
+                className="flex-1 min-h-11 rounded-xl bg-[#121212] border border-[#1C1C1C] text-xs font-bold text-white cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={savingProfile || handleAvailability === 'taken'}
+                className="flex-1 min-h-11 rounded-xl bg-[#4EE388] text-black text-xs font-black inline-flex items-center justify-center gap-1.5 repzy-press cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                {savingProfile ? 'Enregistrement…' : 'Enregistrer'}
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
+
+      {/* ================================================================
+       * MODAL : LISTE ABONNÉS / ABONNEMENTS (COMPTEURS CLIQUABLES)
+       * ================================================================ */}
+      <dialog
+        ref={connectionsDialogRef}
+        aria-labelledby="connections-dialog-title"
+        onClose={() => setConnectionsModalTab(null)}
+        onClick={(e) => {
+          const dialog = connectionsDialogRef.current;
+          if (!dialog || e.target !== dialog) return;
+          const r = dialog.getBoundingClientRect();
+          const inside =
+            e.clientX >= r.left &&
+            e.clientX <= r.right &&
+            e.clientY >= r.top &&
+            e.clientY <= r.bottom;
+          if (!inside) setConnectionsModalTab(null);
+        }}
+        {...({ closedby: 'any' } as Record<string, unknown>)}
+        className="m-auto w-[calc(100%-2rem)] max-w-md bg-transparent p-0 border-0 text-[var(--text-primary)] outline-none"
+      >
+        {connectionsModalTab && (
+          <div className="rounded-3xl bg-[#080808] border border-[var(--border-subtle)] p-5 space-y-4 max-h-[80dvh] flex flex-col shadow-2xl">
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <h1
+                id="connections-dialog-title"
+                className="text-base font-black text-white"
+              >
+                {connectionsModalTab === 'followers'
+                  ? `Abonnés (${followers.length})`
+                  : `Abonnements (${following.length})`}
+              </h1>
+              <button
+                type="button"
+                onClick={() => setConnectionsModalTab(null)}
+                aria-label="Fermer"
+                className="w-9 h-9 rounded-xl bg-[#121212] border border-[#1C1C1C] flex items-center justify-center text-[#A1A1AA] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-[#121212] border border-[#1C1C1C] shrink-0">
+              <button
+                type="button"
+                onClick={() => setConnectionsModalTab('followers')}
+                className={`min-h-9 rounded-lg text-xs font-extrabold cursor-pointer ${
+                  connectionsModalTab === 'followers'
+                    ? 'bg-[#080808] text-[#4EE388]'
+                    : 'text-[#A1A1AA]'
+                }`}
+              >
+                Abonnés ({followers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setConnectionsModalTab('following')}
+                className={`min-h-9 rounded-lg text-xs font-extrabold cursor-pointer ${
+                  connectionsModalTab === 'following'
+                    ? 'bg-[#080808] text-[#4EE388]'
+                    : 'text-[#A1A1AA]'
+                }`}
+              >
+                Abonnements ({following.length})
+              </button>
+            </div>
+
+            <div className="overflow-y-auto space-y-2 pr-0.5">
+              {(connectionsModalTab === 'followers' ? followers : following)
+                .length === 0 ? (
+                <p className="text-xs text-[#A1A1AA] text-center py-6">
+                  {connectionsModalTab === 'followers'
+                    ? 'Aucun abonné pour le moment.'
+                    : 'Tu ne suis encore aucun athlète.'}
+                </p>
+              ) : (
+                (connectionsModalTab === 'followers'
+                  ? followers
+                  : following
+                ).map((athlete) => {
+                  const isFollowing = followingIds.has(athlete.id);
+                  return (
+                    <div
+                      key={athlete.id}
+                      className="p-3 rounded-2xl bg-[#121212] border border-[#1C1C1C] flex items-center justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConnectionsModalTab(null);
+                          void handleOpenAthleteProfile(athlete);
+                        }}
+                        className="flex items-center gap-2.5 min-w-0 text-left flex-1 cursor-pointer"
+                      >
+                        <AthleteAvatar
+                          firstName={athlete.first_name}
+                          lastName={athlete.last_name}
+                          avatarData={athlete.avatar_data}
+                          sizeClass="w-9 h-9 text-[11px]"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-white truncate">
+                            {athlete.first_name} {athlete.last_name}
+                          </p>
+                          <p className="text-[11px] text-[#A1A1AA] truncate">
+                            <span className="text-[#4EE388]">
+                              {formatDisplayHandle(athlete.handle)}
+                            </span>{' '}
+                            · {athlete.weekly_score}/100
+                          </p>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleFollow(athlete)}
+                        className={`min-h-9 px-3 rounded-xl text-[11px] font-extrabold shrink-0 repzy-press cursor-pointer ${
+                          isFollowing
+                            ? 'bg-[#080808] border border-[#4EE388] text-[#4EE388]'
+                            : 'bg-[#4EE388] text-black'
+                        }`}
+                      >
+                        {isFollowing ? 'Abonné ✓' : 'S’abonner'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+      </dialog>
+
+      {/* ================================================================
+       * MODAL : ROGNAGE CIRCULAIRE INTERACTIF DE LA PHOTO DE PROFIL
+       * ================================================================ */}
+      <AvatarCropperModal
+        imageSrc={cropperSource}
+        onConfirm={(cropped) => void handleCropConfirm(cropped)}
+        onCancel={() => {
+          setCropperSource(null);
+          setCropperAutoSave(false);
+        }}
+      />
     </div>
   );
 };

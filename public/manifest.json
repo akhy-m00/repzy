@@ -9,6 +9,11 @@
   "lang": "fr",
   "start_url": "/",
   "scope": "/",
+  "capture_links": "existing-client-navigate",
+  "handle_links": "preferred",
+  "launch_handler": {
+    "client_mode": ["navigate-existing", "auto"]
+  },
   "icons": [
     {
       "src": "/pwa-192x192.png",
