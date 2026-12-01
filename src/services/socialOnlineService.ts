@@ -191,16 +191,37 @@ function triggerNativeBrowserNotification(
   }
 }
 
-const SUPABASE_URL = (
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
-  'https://jwaksjgkauxzopzreoer.supabase.co'
-).trim();
-const SUPABASE_ANON_KEY = (
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ||
-  'sb_publishable_lNIX3wg5xbAlJxqtFXeY7Q_7uPj02KT'
-).trim();
+const FALLBACK_SUPABASE_URL = 'https://jwaksjgkauxzopzreoer.supabase.co';
+const FALLBACK_SUPABASE_ANON_KEY =
+  'sb_publishable_lNIX3wg5xbAlJxqtFXeY7Q_7uPj02KT';
+
+function resolvePublicSupabaseUrl(): string {
+  const raw = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (raw.startsWith('https://') || raw.startsWith('http://')) {
+    return raw;
+  }
+  return FALLBACK_SUPABASE_URL;
+}
+
+function resolvePublicSupabaseKey(): string {
+  const raw = (
+    (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ?? ''
+  )
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (raw.length >= 20 && !raw.startsWith('sb_secret_')) {
+    return raw;
+  }
+  return FALLBACK_SUPABASE_ANON_KEY;
+}
+
+const SUPABASE_URL = resolvePublicSupabaseUrl();
+const SUPABASE_ANON_KEY = resolvePublicSupabaseKey();
 
 let cachedClient: SupabaseClient | null = null;
+let lastClientInitError: string | null = null;
 
 export function getOnlineSocialStatus(): OnlineSocialStatus {
   const isOnline =
@@ -224,11 +245,31 @@ function getSupabaseClient(): SupabaseClient | null {
           autoRefreshToken: false,
         },
       });
-    } catch {
+      lastClientInitError = null;
+    } catch (err) {
+      lastClientInitError =
+        err instanceof Error ? err.message : String(err || 'Client init error');
       return null;
     }
   }
   return cachedClient;
+}
+
+function createMissingClientError(): SocialServiceError {
+  const st = getOnlineSocialStatus();
+  if (!st.isOnline) {
+    return new SocialServiceError(
+      'Appareil hors-ligne (navigator.onLine = false).',
+      'OFFLINE'
+    );
+  }
+  if (lastClientInitError) {
+    return new SocialServiceError(lastClientInitError, 'INIT');
+  }
+  return new SocialServiceError(
+    `Client Supabase non initialisé (url=${SUPABASE_URL ? 'ok' : 'empty'}, key=${SUPABASE_ANON_KEY ? 'ok' : 'empty'}).`,
+    'CONFIG'
+  );
 }
 
 export function resolveAthleteNames(
@@ -247,12 +288,36 @@ export function resolveAthleteNames(
 }
 
 export class SocialServiceError extends Error {
-  code?: string;
+  code: string;
   constructor(message: string, code?: string) {
-    super(message);
+    const resolvedCode = (code || 'NET').trim() || 'NET';
+    const rawMsg = (message || 'Erreur réseau inconnue').trim();
+    const formatted = rawMsg.startsWith('[')
+      ? rawMsg
+      : `[${resolvedCode}] ${rawMsg}`;
+    super(formatted);
     this.name = 'SocialServiceError';
-    this.code = code;
+    this.code = resolvedCode;
   }
+}
+
+export function formatSocialError(err: unknown): string {
+  if (err instanceof SocialServiceError) {
+    return err.message;
+  }
+  if (err && typeof err === 'object') {
+    const maybe = err as { code?: unknown; message?: unknown };
+    const code =
+      typeof maybe.code === 'string' && maybe.code.trim()
+        ? maybe.code.trim()
+        : 'NET';
+    const msg =
+      typeof maybe.message === 'string' && maybe.message.trim()
+        ? maybe.message.trim()
+        : String(err);
+    return msg.startsWith('[') ? msg : `[${code}] ${msg}`;
+  }
+  return `[NET] ${String(err || 'Erreur inconnue')}`;
 }
 
 export function resolveAthleteOnlineId(
@@ -345,6 +410,7 @@ function isOptionalColumnError(
   return (
     hay.includes('bio') ||
     hay.includes('avatar_data') ||
+    hay.includes('avatar_url') ||
     hay.includes('image_data') ||
     hay.includes('updated_at') ||
     hay.includes('schema cache') ||
@@ -377,17 +443,14 @@ export const socialOnlineService = {
   async isHandleAvailable(handle: string, myId: string): Promise<boolean> {
     const client = getSupabaseClient();
     if (!client) {
-      throw new SocialServiceError(
-        'Connexion internet requise pour vérifier la disponibilité du @pseudo.',
-        'OFFLINE'
-      );
+      throw createMissingClientError();
     }
     const dbHandle = normalizeHandleForDb(handle);
     if (dbHandle.length < 3) return false;
 
     const { data, error } = await client
       .from('athletes')
-      .select('id, handle')
+      .select('*')
       .or(`handle.ilike.${dbHandle},handle.ilike.@${dbHandle}`)
       .neq('id', myId)
       .limit(1);
@@ -405,13 +468,7 @@ export const socialOnlineService = {
     const client = getSupabaseClient();
     if (!client) {
       if (options?.strictHandle) {
-        const st = getOnlineSocialStatus();
-        throw new SocialServiceError(
-          !st.isOnline
-            ? 'Tu es hors-ligne. Connecte-toi à internet pour publier ton profil auprès de tes potes.'
-            : 'Le service communautaire en ligne est momentanément indisponible.',
-          !st.isOnline ? 'OFFLINE' : 'UNCONFIGURED'
-        );
+        throw createMissingClientError();
       }
       return null;
     }
@@ -467,7 +524,7 @@ export const socialOnlineService = {
       const { data, error } = await client
         .from('athletes')
         .upsert(payload, { onConflict: 'id' })
-        .select()
+        .select('*')
         .single();
 
       if (!error) {
@@ -484,7 +541,7 @@ export const socialOnlineService = {
         if (options?.strictHandle) {
           throw new SocialServiceError(
             `Le pseudo @${currentHandle} est déjà utilisé par un autre athlète.`,
-            'HANDLE_TAKEN'
+            '23505'
           );
         }
         const suffix =
@@ -499,72 +556,93 @@ export const socialOnlineService = {
     return null;
   },
 
+  async getRecentAthletes(
+    excludeId: string,
+    limit = 35
+  ): Promise<OnlineAthlete[]> {
+    const client = getSupabaseClient();
+    if (!client) {
+      throw createMissingClientError();
+    }
+
+    const runQuery = (orderCol: 'updated_at' | 'id') => {
+      let req = client.from('athletes').select('*');
+      if (excludeId) {
+        req = req.neq('id', excludeId);
+      }
+      return req.order(orderCol, { ascending: false }).limit(limit);
+    };
+
+    let { data, error } = await runQuery('updated_at');
+    if (error && isOptionalColumnError(error)) {
+      const fallback = await runQuery('id');
+      data = fallback.data;
+      error = fallback.error;
+    }
+
+    if (error) {
+      throw new SocialServiceError(error.message, error.code);
+    }
+
+    return ((data ?? []) as OnlineAthlete[]).filter((a) => a.id !== excludeId);
+  },
+
   async searchAthletes(
     query: string,
     excludeId: string
   ): Promise<OnlineAthlete[]> {
-    const client = getSupabaseClient();
-    if (!client) {
-      const st = getOnlineSocialStatus();
-      throw new SocialServiceError(
-        !st.isOnline
-          ? 'Connexion internet requise pour rechercher des athlètes.'
-          : 'Service de recherche momentanément indisponible.',
-        !st.isOnline ? 'OFFLINE' : 'UNCONFIGURED'
-      );
-    }
-
     const cleaned = query
       .replace(/^@+/, '')
       .replace(/[%,()]/g, '')
       .trim();
 
-    const buildQuery = (useUpdatedAtOrder: boolean) => {
+    if (cleaned.length === 0) {
+      return this.getRecentAthletes(excludeId, 35);
+    }
+
+    const client = getSupabaseClient();
+    if (!client) {
+      throw createMissingClientError();
+    }
+
+    const handleToken = cleaned
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '');
+
+    const filters = [
+      `handle.ilike.%${cleaned}%`,
+      `first_name.ilike.%${cleaned}%`,
+      `last_name.ilike.%${cleaned}%`,
+    ];
+
+    if (handleToken && handleToken !== cleaned.toLowerCase()) {
+      filters.push(`handle.ilike.%${handleToken}%`);
+    }
+
+    const words = cleaned.split(/\s+/).filter((w) => w.length >= 2);
+    if (words.length >= 2) {
+      filters.push(`first_name.ilike.%${words[0]}%`);
+      filters.push(`last_name.ilike.%${words[words.length - 1]}%`);
+    }
+
+    const orExpr = Array.from(new Set(filters)).join(',');
+
+    const runQuery = (orderCol: 'updated_at' | 'id') => {
       let req = client.from('athletes').select('*');
       if (excludeId) {
         req = req.neq('id', excludeId);
       }
-
-      if (cleaned.length > 0) {
-        const handleToken = cleaned
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase()
-          .replace(/[^a-z0-9_]/g, '');
-
-        const filters = [
-          `handle.ilike.%${cleaned}%`,
-          `first_name.ilike.%${cleaned}%`,
-          `last_name.ilike.%${cleaned}%`,
-        ];
-
-        if (handleToken && handleToken !== cleaned.toLowerCase()) {
-          filters.push(`handle.ilike.%${handleToken}%`);
-        }
-
-        const words = cleaned.split(/\s+/).filter((w) => w.length >= 2);
-        if (words.length >= 2) {
-          filters.push(`first_name.ilike.%${words[0]}%`);
-          filters.push(`last_name.ilike.%${words[words.length - 1]}%`);
-        }
-
-        req = req.or(Array.from(new Set(filters)).join(','));
-      }
-
-      if (useUpdatedAtOrder) {
-        req = req
-          .order('updated_at', { ascending: false })
-          .order('weekly_score', { ascending: false });
-      } else {
-        req = req.order('weekly_score', { ascending: false });
-      }
-
-      return req.limit(35);
+      return req
+        .or(orExpr)
+        .order(orderCol, { ascending: false })
+        .limit(35);
     };
 
-    let { data, error } = await buildQuery(true);
+    let { data, error } = await runQuery('updated_at');
     if (error && isOptionalColumnError(error)) {
-      const fallback = await buildQuery(false);
+      const fallback = await runQuery('id');
       data = fallback.data;
       error = fallback.error;
     }
@@ -577,18 +655,20 @@ export const socialOnlineService = {
       (a) => a.id !== excludeId
     );
 
-    if (cleaned.length === 0) {
-      return rows;
-    }
-
     const needle = cleaned.toLowerCase();
     const handleNeedle = needle.replace(/[^a-z0-9_]/g, '');
 
     return rows.sort((a, b) => {
       const aHandle = (a.handle ?? '').replace(/^@+/, '').toLowerCase();
       const bHandle = (b.handle ?? '').replace(/^@+/, '').toLowerCase();
-      const aExact = aHandle === needle || (handleNeedle && aHandle === handleNeedle) ? 1 : 0;
-      const bExact = bHandle === needle || (handleNeedle && bHandle === handleNeedle) ? 1 : 0;
+      const aExact =
+        aHandle === needle || (handleNeedle && aHandle === handleNeedle)
+          ? 1
+          : 0;
+      const bExact =
+        bHandle === needle || (handleNeedle && bHandle === handleNeedle)
+          ? 1
+          : 0;
       if (bExact !== aExact) return bExact - aExact;
 
       const aStarts =

@@ -44,6 +44,7 @@ import {
   buildAthleteHandle,
   formatCustomHandle,
   formatDisplayHandle,
+  formatSocialError,
   getOnlineSocialStatus,
   resolveAthleteNames,
   resolveAthleteOnlineId,
@@ -508,11 +509,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       setNotifications(unreadNotifs);
       onNotificationsChanged?.(unreadNotifs.length);
     } catch (err) {
-      setErrorNotice(
-        err instanceof Error && err.message
-          ? `Synchronisation impossible : ${err.message}`
-          : 'Synchronisation momentanément indisponible. Vérifie ta connexion et réessaie.'
-      );
+      setErrorNotice(formatSocialError(err));
     } finally {
       setLoading(false);
     }
@@ -582,12 +579,8 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   // Recherche instantanée de potes + athlètes récemment inscrits par défaut
   useEffect(() => {
     if (subTab !== 'friends') return;
-    if (!onlineStatus.ready) {
-      setSearchError(
-        !onlineStatus.isOnline
-          ? 'Tu es hors-ligne. Connecte-toi à internet pour rechercher tes potes.'
-          : 'Service de recherche momentanément indisponible.'
-      );
+    if (!onlineStatus.isOnline) {
+      setSearchError('[OFFLINE] Appareil hors-ligne. Connecte-toi à internet pour rechercher tes potes.');
       return;
     }
 
@@ -604,11 +597,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         }
       } catch (err) {
         if (active) {
-          setSearchError(
-            err instanceof Error && err.message
-              ? `Échec de la recherche : ${err.message}`
-              : 'Impossible de charger les athlètes pour le moment.'
-          );
+          setSearchError(formatSocialError(err));
         }
       } finally {
         if (active) setSearching(false);
@@ -1132,11 +1121,8 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           : `Profil enregistré hors-ligne (${formatted}). Il sera visible par tes potes dès le retour du réseau.`
       );
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Impossible d’enregistrer les modifications pour le moment.';
-      if (msg.toLowerCase().includes('pseudo')) {
+      const msg = formatSocialError(err);
+      if (msg.toLowerCase().includes('pseudo') || msg.includes('[23505]')) {
         setHandleError(msg);
       } else {
         setProfileSaveError(msg);
