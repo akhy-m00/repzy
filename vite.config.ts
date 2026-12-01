@@ -10,7 +10,7 @@ export default defineConfig({
     react({ babel: { configFile: false, babelrc: false } }),
     tailwindcss(),
     VitePWA({
-      registerType: 'prompt',
+      registerType: 'autoUpdate',
       includeAssets: [
         'favicon.png',
         'apple-touch-icon.png',
@@ -58,6 +58,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         cleanupOutdatedCaches: true,
+        skipWaiting: true,
         clientsClaim: true,
       },
       devOptions: {

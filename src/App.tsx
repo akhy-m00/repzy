@@ -136,10 +136,6 @@ class PartnersErrorBoundary extends React.Component<
   }
 }
 import {
-  OPEN_PARTNERS_PROFILE_FLAG,
-  PwaUpdateBanner,
-} from './components/PwaUpdateBanner';
-import {
   InstallDemoModal,
   type BeforeInstallPromptEvent,
 } from './components/InstallDemoModal';
@@ -315,26 +311,6 @@ export default function App() {
     (personalizedName && personalizedName.includes(' ')
       ? personalizedName.split(/\s+/).slice(1).join(' ')
       : null);
-
-  useEffect(() => {
-    if (view !== 'app') return;
-    try {
-      if (window.localStorage.getItem(OPEN_PARTNERS_PROFILE_FLAG) === '1') {
-        window.localStorage.removeItem(OPEN_PARTNERS_PROFILE_FLAG);
-        setPartnersInitialTab('profile');
-        setShareDraft(null);
-        setPartnersOpen(true);
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-  }, [view]);
-
-  const handleOpenSocialProfileFromBanner = useCallback(() => {
-    setPartnersInitialTab('profile');
-    setShareDraft(null);
-    setPartnersOpen(true);
-  }, []);
 
   // Détection en arrière-plan des nouveaux abonnés et réactions Respect
   useEffect(() => {
@@ -1181,10 +1157,6 @@ export default function App() {
           />
         </PartnersErrorBoundary>
       )}
-
-      <PwaUpdateBanner
-        onOpenSocialProfile={handleOpenSocialProfileFromBanner}
-      />
 
       <InstallDemoModal
         open={installModalOpen}

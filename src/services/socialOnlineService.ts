@@ -91,6 +91,80 @@ export interface SocialNotificationItem {
   isFollowingBack?: boolean;
 }
 
+export interface PostCommentRecord {
+  id: string;
+  post_id: string;
+  author_id: string;
+  author_name: string;
+  author_handle: string;
+  content: string;
+  created_at: string;
+}
+
+export type DuelMetricType = 'weekly_score' | 'total_workouts';
+
+export interface WeeklyDuelRecord {
+  id: string;
+  challenger_id: string;
+  challenger_name: string;
+  challenger_handle: string;
+  opponent_id: string;
+  opponent_name: string;
+  opponent_handle: string;
+  metric: DuelMetricType;
+  title: string;
+  week_start_iso: string;
+  ends_at_iso: string;
+  status: 'active' | 'completed';
+  created_at: string;
+}
+
+const LOCAL_COMMENTS_KEY = 'repzy_local_post_comments_v1';
+const LOCAL_DUELS_KEY = 'repzy_local_weekly_duels_v1';
+
+function readLocalCommentsMap(): Record<string, PostCommentRecord[]> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_COMMENTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, PostCommentRecord[]>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalCommentsMap(map: Record<string, PostCommentRecord[]>): void {
+  try {
+    window.localStorage.setItem(LOCAL_COMMENTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readLocalDuels(): WeeklyDuelRecord[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_DUELS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as WeeklyDuelRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalDuels(duels: WeeklyDuelRecord[]): void {
+  try {
+    window.localStorage.setItem(
+      LOCAL_DUELS_KEY,
+      JSON.stringify(duels.slice(0, 30))
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 interface LocalSocialNotifState {
   dismissedFollowIds: string[];
   seenRespectCounts: Record<string, number>;
@@ -862,6 +936,249 @@ export const socialOnlineService = {
     return (data ?? []) as SharedPostRecord[];
   },
 
+  async getGlobalFeedPosts(limit = 60): Promise<SharedPostRecord[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    const { data, error } = await client
+      .from('shared_posts')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (error) return [];
+    return (data ?? []) as SharedPostRecord[];
+  },
+
+  async getAllAthletes(limit = 100): Promise<OnlineAthlete[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    const { data, error } = await client
+      .from('athletes')
+      .select('*')
+      .order('weekly_score', { ascending: false })
+      .order('total_workouts', { ascending: false })
+      .limit(limit);
+
+    if (!error) {
+      return (data ?? []) as OnlineAthlete[];
+    }
+
+    const fallback = await client
+      .from('athletes')
+      .select('*')
+      .order('id', { ascending: false })
+      .limit(limit);
+    return ((fallback.data ?? []) as OnlineAthlete[]).sort((a, b) => {
+      if ((b.weekly_score ?? 0) !== (a.weekly_score ?? 0)) {
+        return (b.weekly_score ?? 0) - (a.weekly_score ?? 0);
+      }
+      return (b.total_workouts ?? 0) - (a.total_workouts ?? 0);
+    });
+  },
+
+  async getAthleteSocialCounts(
+    athleteId: string
+  ): Promise<{ followersCount: number; followingCount: number }> {
+    const client = getSupabaseClient();
+    if (!client || !athleteId) {
+      return { followersCount: 0, followingCount: 0 };
+    }
+    try {
+      const [followersRes, followingRes] = await Promise.all([
+        client
+          .from('follows')
+          .select('follower_id', { count: 'exact', head: true })
+          .eq('following_id', athleteId),
+        client
+          .from('follows')
+          .select('following_id', { count: 'exact', head: true })
+          .eq('follower_id', athleteId),
+      ]);
+      return {
+        followersCount: followersRes.count ?? 0,
+        followingCount: followingRes.count ?? 0,
+      };
+    } catch {
+      return { followersCount: 0, followingCount: 0 };
+    }
+  },
+
+  async getCommentsForPosts(
+    postIds: string[]
+  ): Promise<Record<string, PostCommentRecord[]>> {
+    const localMap = readLocalCommentsMap();
+    const merged: Record<string, PostCommentRecord[]> = {};
+    for (const id of postIds) {
+      if (Array.isArray(localMap[id]) && localMap[id].length > 0) {
+        merged[id] = [...localMap[id]];
+      }
+    }
+
+    const client = getSupabaseClient();
+    if (!client || postIds.length === 0) return merged;
+
+    try {
+      const { data, error } = await client
+        .from('post_comments')
+        .select('*')
+        .in('post_id', postIds.slice(0, 60))
+        .order('created_at', { ascending: true })
+        .limit(300);
+
+      if (error || !Array.isArray(data)) {
+        return merged;
+      }
+
+      const byPost: Record<string, PostCommentRecord[]> = {};
+      const seenIds = new Set<string>();
+      for (const row of data as PostCommentRecord[]) {
+        if (!row?.post_id || !row?.id) continue;
+        seenIds.add(row.id);
+        if (!byPost[row.post_id]) byPost[row.post_id] = [];
+        byPost[row.post_id].push(row);
+      }
+      // Conserve aussi d'éventuels commentaires créés localement en fallback
+      for (const id of postIds) {
+        for (const localItem of merged[id] ?? []) {
+          if (!seenIds.has(localItem.id)) {
+            if (!byPost[id]) byPost[id] = [];
+            byPost[id].push(localItem);
+          }
+        }
+      }
+      return byPost;
+    } catch {
+      return merged;
+    }
+  },
+
+  async addPostComment(input: {
+    post_id: string;
+    author_id: string;
+    author_name: string;
+    author_handle: string;
+    content: string;
+  }): Promise<PostCommentRecord> {
+    const cleanContent = input.content.trim().slice(0, 280);
+    const fallbackRecord: PostCommentRecord = {
+      id: `local_cmt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      post_id: input.post_id,
+      author_id: input.author_id,
+      author_name: input.author_name || 'Athlète REPZY',
+      author_handle: normalizeHandleForDb(input.author_handle),
+      content: cleanContent,
+      created_at: new Date().toISOString(),
+    };
+
+    const client = getSupabaseClient();
+    let finalRecord = fallbackRecord;
+
+    if (client) {
+      try {
+        const { data, error } = await client
+          .from('post_comments')
+          .insert({
+            post_id: input.post_id,
+            author_id: input.author_id,
+            author_name: fallbackRecord.author_name,
+            author_handle: fallbackRecord.author_handle,
+            content: cleanContent,
+          })
+          .select('*')
+          .single();
+
+        if (!error && data) {
+          finalRecord = data as PostCommentRecord;
+        }
+      } catch {
+        // Fallback silencieux local
+      }
+    }
+
+    const map = readLocalCommentsMap();
+    const existing = Array.isArray(map[input.post_id])
+      ? map[input.post_id]
+      : [];
+    map[input.post_id] = [...existing, finalRecord].slice(-50);
+    writeLocalCommentsMap(map);
+    return finalRecord;
+  },
+
+  async getWeeklyDuels(myId: string): Promise<WeeklyDuelRecord[]> {
+    const localDuels = readLocalDuels().filter(
+      (d) => d.challenger_id === myId || d.opponent_id === myId
+    );
+    const client = getSupabaseClient();
+    if (!client || !myId) return localDuels;
+
+    try {
+      const { data, error } = await client
+        .from('duels')
+        .select('*')
+        .or(`challenger_id.eq.${myId},opponent_id.eq.${myId}`)
+        .order('created_at', { ascending: false })
+        .limit(20);
+
+      if (error || !Array.isArray(data)) {
+        return localDuels;
+      }
+
+      const remote = data as WeeklyDuelRecord[];
+      const seen = new Set(remote.map((d) => d.id));
+      return [...remote, ...localDuels.filter((d) => !seen.has(d.id))];
+    } catch {
+      return localDuels;
+    }
+  },
+
+  async createWeeklyDuel(
+    input: Omit<WeeklyDuelRecord, 'id' | 'created_at' | 'status'>
+  ): Promise<WeeklyDuelRecord> {
+    const fallbackDuel: WeeklyDuelRecord = {
+      ...input,
+      id: `local_duel_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      status: 'active',
+      created_at: new Date().toISOString(),
+    };
+
+    const client = getSupabaseClient();
+    let finalDuel = fallbackDuel;
+
+    if (client) {
+      try {
+        const { data, error } = await client
+          .from('duels')
+          .insert({
+            challenger_id: input.challenger_id,
+            challenger_name: input.challenger_name,
+            challenger_handle: normalizeHandleForDb(input.challenger_handle),
+            opponent_id: input.opponent_id,
+            opponent_name: input.opponent_name,
+            opponent_handle: normalizeHandleForDb(input.opponent_handle),
+            metric: input.metric,
+            title: input.title,
+            week_start_iso: input.week_start_iso,
+            ends_at_iso: input.ends_at_iso,
+            status: 'active',
+          })
+          .select('*')
+          .single();
+
+        if (!error && data) {
+          finalDuel = data as WeeklyDuelRecord;
+        }
+      } catch {
+        // Fallback silencieux local
+      }
+    }
+
+    const existing = readLocalDuels().filter((d) => d.id !== finalDuel.id);
+    writeLocalDuels([finalDuel, ...existing]);
+    return finalDuel;
+  },
+
   async publishSharedPost(input: PublishPostInput): Promise<SharedPostRecord | null> {
     const client = getSupabaseClient();
     if (!client) return null;
@@ -1174,17 +1491,17 @@ export const socialOnlineService = {
   },
 
   subscribeToFeedPosts(
-    authorIds: string[],
+    authorIds: string[] | null,
     onNewPost: () => void
   ): () => void {
     const client = getSupabaseClient();
-    if (!client || authorIds.length === 0) return () => {};
+    if (!client) return () => {};
 
-    const allowed = new Set(authorIds);
+    const allowed = authorIds ? new Set(authorIds) : null;
     let channel: ReturnType<SupabaseClient['channel']> | null = null;
     try {
       channel = client
-        .channel(`repzy-feed-${authorIds[0]}`)
+        .channel(`repzy-feed-${authorIds?.[0] ?? 'global'}`)
         .on(
           'postgres_changes',
           {
@@ -1195,7 +1512,7 @@ export const socialOnlineService = {
           (payload) => {
             const authorId = (payload.new as { author_id?: string } | null)
               ?.author_id;
-            if (authorId && allowed.has(authorId)) {
+            if (!allowed || (authorId && allowed.has(authorId))) {
               onNewPost();
             }
           }

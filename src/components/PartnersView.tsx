@@ -9,6 +9,7 @@ import {
   Dumbbell,
   Edit3,
   Flame,
+  MessageCircle,
   Paperclip,
   Plus,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   Send,
   Share2,
   Sparkles,
+  Swords,
   Trash2,
   Trophy,
   UserPlus,
@@ -49,11 +51,14 @@ import {
   resolveAthleteNames,
   resolveAthleteOnlineId,
   socialOnlineService,
+  type DuelMetricType,
   type OnlineAthlete,
+  type PostCommentRecord,
   type SharedPostMetrics,
   type SharedPostRecord,
   type SharedPostType,
   type SocialNotificationItem,
+  type WeeklyDuelRecord,
 } from '../services/socialOnlineService';
 import { ActivityPhotoComposer } from './ActivityPhotoComposer';
 import { AvatarCropperModal } from './AvatarCropperModal';
@@ -141,10 +146,12 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
   // Données cloud (isolées)
+  const [allAthletes, setAllAthletes] = useState<OnlineAthlete[]>([]);
   const [following, setFollowing] = useState<OnlineAthlete[]>([]);
   const [followers, setFollowers] = useState<OnlineAthlete[]>([]);
   const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
   const [feedPosts, setFeedPosts] = useState<SharedPostRecord[]>([]);
+  const [feedFilter, setFeedFilter] = useState<'all' | 'following'>('all');
   const [myOwnPosts, setMyOwnPosts] = useState<SharedPostRecord[]>([]);
   const [respectedPostIds, setRespectedPostIds] = useState<Set<string>>(
     new Set()
@@ -152,6 +159,26 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const [notifications, setNotifications] = useState<SocialNotificationItem[]>(
     []
   );
+
+  // Commentaires courts sous les séances (fallback local silencieux)
+  const [commentsByPost, setCommentsByPost] = useState<
+    Record<string, PostCommentRecord[]>
+  >({});
+  const [openCommentsPostIds, setOpenCommentsPostIds] = useState<Set<string>>(
+    new Set()
+  );
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>(
+    {}
+  );
+  const [sendingCommentPostId, setSendingCommentPostId] = useState<
+    string | null
+  >(null);
+
+  // Défis 1v1 de la semaine (fallback local silencieux)
+  const [weeklyDuels, setWeeklyDuels] = useState<WeeklyDuelRecord[]>([]);
+  const [duelTargetAthlete, setDuelTargetAthlete] =
+    useState<OnlineAthlete | null>(null);
+  const [creatingDuel, setCreatingDuel] = useState(false);
 
   // Recherche potes & invitation WhatsApp
   const [searchQuery, setSearchQuery] = useState(() =>
@@ -180,13 +207,17 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const editProfileDialogRef = useRef<HTMLDialogElement | null>(null);
   const connectionsDialogRef = useRef<HTMLDialogElement | null>(null);
 
-  // Fiche profil athlète (modal)
+  // Fiche profil public dédié d'un athlète
   const [selectedAthlete, setSelectedAthlete] = useState<OnlineAthlete | null>(
     null
   );
   const [selectedAthletePosts, setSelectedAthletePosts] = useState<
     SharedPostRecord[]
   >([]);
+  const [selectedAthleteCounts, setSelectedAthleteCounts] = useState<{
+    followersCount: number;
+    followingCount: number;
+  }>({ followersCount: 0, followingCount: 0 });
   const [loadingAthletePosts, setLoadingAthletePosts] = useState(false);
 
   // Formulaire Partager & Studio Photo Finish
@@ -425,15 +456,16 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     }
   }, [connectionsModalTab]);
 
-  // Index rapide des athlètes connus pour afficher les avatars dans le fil
+  // Index rapide de tous les athlètes connus pour afficher avatars, profils et scores 1v1
   const knownAthletesById = useMemo(() => {
     const map = new Map<string, OnlineAthlete>();
     map.set(myAthlete.id, myAthlete);
+    for (const a of allAthletes) map.set(a.id, a);
     for (const a of following) map.set(a.id, a);
     for (const a of followers) map.set(a.id, a);
     for (const a of searchResults) map.set(a.id, a);
     return map;
-  }, [myAthlete, following, followers, searchResults]);
+  }, [myAthlete, allAthletes, following, followers, searchResults]);
 
   // Écoute connexion / déconnexion navigateur
   useEffect(() => {
@@ -490,14 +522,38 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       setFollowers(loadedFollowers);
       setFollowingIds(new Set(ids));
 
-      const [posts, ownPosts, initialAthletes, unreadNotifs] = await Promise.all([
-        socialOnlineService.getFeedPosts([myId, ...ids]),
+      const [
+        globalPosts,
+        ownPosts,
+        directoryAthletes,
+        initialAthletes,
+        unreadNotifs,
+        loadedDuels,
+      ] = await Promise.all([
+        socialOnlineService.getGlobalFeedPosts(60),
         socialOnlineService.getPostsByAuthor(myId),
+        socialOnlineService.getAllAthletes(100),
         socialOnlineService.searchAthletes('', myId),
         socialOnlineService.fetchUnreadNotifications(myId),
+        socialOnlineService.getWeeklyDuels(myId),
       ]);
-      setFeedPosts(posts);
+
+      setFeedPosts(globalPosts);
       setMyOwnPosts(ownPosts);
+      setAllAthletes(directoryAthletes);
+      setWeeklyDuels(loadedDuels);
+
+      // Charge les commentaires courts en arrière-plan (fallback local silencieux)
+      const postIds = Array.from(
+        new Set([...globalPosts.map((p) => p.id), ...ownPosts.map((p) => p.id)])
+      );
+      if (postIds.length > 0) {
+        void socialOnlineService
+          .getCommentsForPosts(postIds)
+          .then((map) => setCommentsByPost(map))
+          .catch(() => {});
+      }
+
       if (flushed.length > 0) {
         onNotify?.(
           `${flushed.length} publication${flushed.length > 1 ? 's' : ''} en attente synchronisée${flushed.length > 1 ? 's' : ''} !`
@@ -564,17 +620,16 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     });
   }, [onlineStatus.ready, myId, onNotificationsChanged]);
 
-  // Écoute temps réel des nouvelles publications & Photos Finish des potes suivis
+  // Écoute temps réel de toutes les nouvelles publications globales
   useEffect(() => {
     if (!onlineStatus.ready) return;
-    const ids = [myId, ...Array.from(followingIds)];
-    return socialOnlineService.subscribeToFeedPosts(ids, () => {
+    return socialOnlineService.subscribeToFeedPosts(null, () => {
       void socialOnlineService
-        .getFeedPosts(ids)
+        .getGlobalFeedPosts(60)
         .then((posts) => setFeedPosts(posts))
         .catch(() => {});
     });
-  }, [onlineStatus.ready, myId, followingIds]);
+  }, [onlineStatus.ready]);
 
   // Recherche instantanée de potes + athlètes récemment inscrits par défaut
   useEffect(() => {
@@ -625,21 +680,35 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     });
   }, [onlineStatus.ready, subTab]);
 
-  // Ouverture de la fiche profil d'un athlète
+  // Ouverture de la vue Profil Public complète d'un athlète
   const handleOpenAthleteProfile = async (athlete: OnlineAthlete) => {
     if (athlete.id === myId) {
+      setSelectedAthlete(null);
       setSubTab('profile');
       return;
     }
     setSelectedAthlete(athlete);
     const localKnownPosts = feedPosts.filter((p) => p.author_id === athlete.id);
     setSelectedAthletePosts(localKnownPosts);
+    setSelectedAthleteCounts({ followersCount: 0, followingCount: 0 });
     if (!onlineStatus.ready) return;
 
     setLoadingAthletePosts(true);
     try {
-      const remotePosts = await socialOnlineService.getPostsByAuthor(athlete.id);
+      const [remotePosts, counts] = await Promise.all([
+        socialOnlineService.getPostsByAuthor(athlete.id),
+        socialOnlineService.getAthleteSocialCounts(athlete.id),
+      ]);
       setSelectedAthletePosts(remotePosts);
+      setSelectedAthleteCounts(counts);
+      if (remotePosts.length > 0) {
+        void socialOnlineService
+          .getCommentsForPosts(remotePosts.map((p) => p.id))
+          .then((map) =>
+            setCommentsByPost((prev) => ({ ...prev, ...map }))
+          )
+          .catch(() => {});
+      }
     } catch {
       // Garde les publications déjà connues localement
     } finally {
@@ -696,12 +765,16 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         onNotify?.(`Tu suis maintenant ${formatDisplayHandle(target.handle)} ✓`);
       }
 
-      // Recharge immédiatement le fil pour faire remonter les séances du pote suivi
-      const updatedFeed = await socialOnlineService.getFeedPosts([
-        myId,
-        ...Array.from(nextIds),
-      ]);
-      setFeedPosts(updatedFeed);
+      // Met à jour le compteur d'abonnés si le profil public de cet athlète est ouvert
+      if (selectedAthlete?.id === target.id) {
+        setSelectedAthleteCounts((prev) => ({
+          ...prev,
+          followersCount: Math.max(
+            0,
+            prev.followersCount + (isAlreadyFollowing ? -1 : 1)
+          ),
+        }));
+      }
     } catch (err) {
       // Annule la mise à jour optimiste et affiche l'erreur explicitement
       setFollowingIds(prevIds);
@@ -969,17 +1042,97 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
 
   const handleDeleteOwnPost = async (post: SharedPostRecord) => {
     if (post.author_id !== myId || !onlineStatus.ready) return;
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm('Supprimer cette publication ?')
+    ) {
+      return;
+    }
     try {
       await socialOnlineService.deleteOwnPost(post.id, myId);
       setFeedPosts((prev) => prev.filter((p) => p.id !== post.id));
       setMyOwnPosts((prev) => prev.filter((p) => p.id !== post.id));
+      setSelectedAthletePosts((prev) => prev.filter((p) => p.id !== post.id));
       onNotify?.('Publication supprimée.');
     } catch (err) {
+      onNotify?.(formatSocialError(err));
+    }
+  };
+
+  const handleToggleComments = (postId: string) => {
+    setOpenCommentsPostIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(postId)) {
+        next.delete(postId);
+      } else {
+        next.add(postId);
+      }
+      return next;
+    });
+  };
+
+  const handleSubmitComment = async (postId: string) => {
+    const content = (commentDrafts[postId] ?? '').trim();
+    if (!content || sendingCommentPostId === postId) return;
+    setSendingCommentPostId(postId);
+    try {
+      const added = await socialOnlineService.addPostComment({
+        post_id: postId,
+        author_id: myId,
+        author_name: fullName,
+        author_handle: myHandle,
+        content,
+      });
+      setCommentsByPost((prev) => ({
+        ...prev,
+        [postId]: [...(prev[postId] ?? []), added],
+      }));
+      setCommentDrafts((prev) => ({ ...prev, [postId]: '' }));
+    } finally {
+      setSendingCommentPostId(null);
+    }
+  };
+
+  const handleCreateDuel = async (
+    opponent: OnlineAthlete,
+    metric: DuelMetricType
+  ) => {
+    if (creatingDuel || opponent.id === myId) return;
+    setCreatingDuel(true);
+    try {
+      const mondayISO = getMondayISO(new Date().toISOString().slice(0, 10));
+      const sundayDate = new Date(`${mondayISO}T00:00:00Z`);
+      sundayDate.setUTCDate(sundayDate.getUTCDate() + 6);
+      const endsAtISO = sundayDate.toISOString().slice(0, 10);
+
+      const title =
+        metric === 'weekly_score'
+          ? 'Meilleur score REPZY d’ici dimanche'
+          : 'Plus de séances cette semaine';
+
+      const created = await socialOnlineService.createWeeklyDuel({
+        challenger_id: myId,
+        challenger_name: fullName,
+        challenger_handle: myHandle,
+        opponent_id: opponent.id,
+        opponent_name: `${opponent.first_name} ${opponent.last_name}`.trim(),
+        opponent_handle: formatDisplayHandle(opponent.handle),
+        metric,
+        title,
+        week_start_iso: mondayISO,
+        ends_at_iso: endsAtISO,
+      });
+
+      setWeeklyDuels((prev) => [
+        created,
+        ...prev.filter((d) => d.id !== created.id),
+      ]);
+      setDuelTargetAthlete(null);
       onNotify?.(
-        err instanceof Error && err.message
-          ? `Suppression impossible : ${err.message}`
-          : 'Impossible de supprimer cette publication pour le moment.'
+        `Défi 1v1 lancé contre ${formatDisplayHandle(opponent.handle)} !`
       );
+    } finally {
+      setCreatingDuel(false);
     }
   };
 
@@ -1180,25 +1333,36 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     onNotify?.(`Lien d’invitation copié : ${inviteUrl}`);
   };
 
-  // Classement hebdomadaire (Moi + mes abonnements, borné au Top 50)
+  // Classement général hebdomadaire (tous les athlètes inscrits sur REPZY, Top 50)
   const leaderboard = useMemo(() => {
     const map = new Map<string, OnlineAthlete>();
     map.set(myAthlete.id, myAthlete);
+    for (const a of allAthletes) {
+      if (a?.id) map.set(a.id, a);
+    }
     for (const f of following) {
-      map.set(f.id, f);
+      if (f?.id) map.set(f.id, f);
     }
     return Array.from(map.values())
       .sort((a, b) => {
-        if (b.weekly_score !== a.weekly_score) {
-          return b.weekly_score - a.weekly_score;
+        if ((b.weekly_score ?? 0) !== (a.weekly_score ?? 0)) {
+          return (b.weekly_score ?? 0) - (a.weekly_score ?? 0);
         }
-        if (b.total_workouts !== a.total_workouts) {
-          return b.total_workouts - a.total_workouts;
+        if ((b.total_workouts ?? 0) !== (a.total_workouts ?? 0)) {
+          return (b.total_workouts ?? 0) - (a.total_workouts ?? 0);
         }
-        return b.total_km - a.total_km;
+        return (b.total_km ?? 0) - (a.total_km ?? 0);
       })
       .slice(0, 50);
-  }, [myAthlete, following]);
+  }, [myAthlete, allAthletes, following]);
+
+  // Fil filtré : Tous (global par défaut) ou Abonnements uniquement
+  const visibleFeedPosts = useMemo(() => {
+    if (feedFilter === 'all') return feedPosts;
+    return feedPosts.filter(
+      (p) => p.author_id === myId || followingIds.has(p.author_id)
+    );
+  }, [feedPosts, feedFilter, myId, followingIds]);
 
   const safeNotifications = useMemo(() => {
     if (!Array.isArray(notifications)) return [];
@@ -1437,37 +1601,41 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           </div>
 
           {/* ================================================================
-           * ONGLET 1 : FIL & CLASSEMENT HEBDOMADAIRE
+           * ONGLET 1 : FIL GLOBAL & CLASSEMENT GÉNÉRAL HEBDOMADAIRE
            * ================================================================ */}
           {subTab === 'feed' && (
             <div className="space-y-4">
-              {/* Mini-classement hebdomadaire entre potes */}
+              {/* Classement général hebdomadaire (tous les athlètes REPZY) */}
               <section className="repzy-card p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-sm font-extrabold flex items-center gap-2">
                     <Trophy className="w-4 h-4 text-[var(--accent)]" />
-                    Classement de la Semaine
+                    Classement Général
                   </h2>
                   <span className="text-[11px] font-bold text-[var(--text-secondary)] tabular-nums">
-                    Score / 100
+                    {leaderboard.length} athlète{leaderboard.length > 1 ? 's' : ''} · Score / 100
                   </span>
                 </div>
 
                 <div className="space-y-2 tabular-nums">
                   {leaderboard.map((athlete, idx) => {
                     const isMe = athlete.id === myId;
+                    const isFollowing = followingIds.has(athlete.id);
+                    const justFollowed = justFollowedIds.has(athlete.id);
                     return (
-                      <button
+                      <div
                         key={athlete.id}
-                        type="button"
-                        onClick={() => void handleOpenAthleteProfile(athlete)}
-                        className={`w-full text-left p-3 rounded-xl border flex items-center justify-between gap-2 repzy-press animate-repzy-enter stagger-${Math.min(5, idx + 1)} cursor-pointer ${
+                        className={`p-3 rounded-xl border flex items-center justify-between gap-2 animate-repzy-enter stagger-${Math.min(5, idx + 1)} ${
                           isMe
                             ? 'bg-[var(--accent-soft)] border-[var(--accent)]/45'
                             : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent)]/50'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenAthleteProfile(athlete)}
+                          className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                        >
                           <span
                             className={`w-7 h-7 rounded-lg text-xs font-black flex items-center justify-center shrink-0 ${
                               idx === 0
@@ -1493,53 +1661,123 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                               )}
                             </p>
                             <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                              {formatDisplayHandle(athlete.handle)} ·{' '}
-                              {athlete.total_workouts} séances ·{' '}
+                              <span className="text-[var(--accent)] font-semibold">
+                                {formatDisplayHandle(athlete.handle)}
+                              </span>{' '}
+                              · {athlete.total_workouts} séances ·{' '}
                               {Number(athlete.total_km).toFixed(1)} km
                             </p>
                           </div>
-                        </div>
+                        </button>
 
-                        <span className="text-base font-black text-[var(--accent)] shrink-0">
-                          {athlete.weekly_score}
-                          <span className="text-[10px] text-[var(--text-secondary)] font-bold">
-                            /100
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!isMe && !isFollowing && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleFollow(athlete)}
+                              className={`px-2.5 py-1.5 rounded-lg bg-[#4EE388] text-black text-[10px] font-black repzy-press cursor-pointer whitespace-nowrap ${
+                                justFollowed ? 'repzy-set-checked' : ''
+                              }`}
+                            >
+                              + S’abonner
+                            </button>
+                          )}
+                          <span className="text-base font-black text-[var(--accent)]">
+                            {athlete.weekly_score}
+                            <span className="text-[10px] text-[var(--text-secondary)] font-bold">
+                              /100
+                            </span>
                           </span>
-                        </span>
-                      </button>
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
               </section>
 
-              {/* Fil d'actualité des potes */}
+              {/* Fil d'actualité global + sélecteur Tous / Abonnements */}
               <section className="space-y-3">
-                <h2 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)] px-1">
-                  Fil d’actualité ({feedPosts.length})
-                </h2>
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <h2 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Fil d’actualité ({visibleFeedPosts.length})
+                  </h2>
 
-                {feedPosts.length === 0 ? (
+                  <div
+                    role="tablist"
+                    aria-label="Filtre du fil d’actualité"
+                    className="inline-flex p-0.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={feedFilter === 'all'}
+                      onClick={() => setFeedFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                        feedFilter === 'all'
+                          ? 'bg-[var(--bg-card)] text-[#4EE388] shadow-xs'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      Tous
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={feedFilter === 'following'}
+                      onClick={() => setFeedFilter('following')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                        feedFilter === 'following'
+                          ? 'bg-[var(--bg-card)] text-[#4EE388] shadow-xs'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      Abonnements
+                    </button>
+                  </div>
+                </div>
+
+                {visibleFeedPosts.length === 0 ? (
                   <div className="p-5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-center space-y-2">
                     <p className="text-xs font-bold">
-                      Aucune séance partagée pour le moment
+                      {feedFilter === 'following'
+                        ? 'Aucune séance publiée par tes abonnements'
+                        : 'Aucune séance partagée pour le moment'}
                     </p>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      Abonne-toi à tes potes dans « Potes » ou publie ta
-                      première Photo Finish dans « Partager ».
+                      {feedFilter === 'following'
+                        ? 'Passe sur « Tous » pour découvrir les séances de la communauté REPZY ou abonne-toi à tes potes.'
+                        : 'Publie ta première séance ou Photo Finish dans « Partager » !'}
                     </p>
                   </div>
                 ) : (
-                  feedPosts.map((post, postIdx) => {
+                  visibleFeedPosts.map((post, postIdx) => {
                     const respected = respectedPostIds.has(post.id);
-                    const author = knownAthletesById.get(post.author_id);
+                    const isMine = post.author_id === myId;
+                    const isFollowingAuthor = followingIds.has(post.author_id);
+                    const justFollowedAuthor = justFollowedIds.has(
+                      post.author_id
+                    );
+                    const knownAuthor = knownAthletesById.get(post.author_id);
                     const authorNameSafe = post.author_name || 'Athlète REPZY';
                     const authorFirst =
-                      author?.first_name ??
+                      knownAuthor?.first_name ??
                       authorNameSafe.split(' ')[0] ??
                       'Athlète';
                     const authorLast =
-                      author?.last_name ??
+                      knownAuthor?.last_name ??
                       authorNameSafe.split(' ').slice(1).join(' ');
+                    const authorObj: OnlineAthlete = knownAuthor ?? {
+                      id: post.author_id,
+                      first_name: authorFirst,
+                      last_name: authorLast,
+                      handle: post.author_handle,
+                      morphology: 'ectomorphe',
+                      weekly_score: post.metrics_json?.weeklyScore ?? 0,
+                      total_workouts: 1,
+                      total_km: post.metrics_json?.distanceKm ?? 0,
+                    };
+                    const postComments = commentsByPost[post.id] ?? [];
+                    const commentsOpen = openCommentsPostIds.has(post.id);
 
                     return (
                       <article
@@ -1547,48 +1785,80 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                         className={`p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-3 animate-repzy-enter stagger-${Math.min(5, postIdx + 1)}`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (author) {
-                                void handleOpenAthleteProfile(author);
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleOpenAthleteProfile(authorObj)
                               }
-                            }}
-                            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
-                          >
-                            <AthleteAvatar
-                              firstName={authorFirst}
-                              lastName={authorLast}
-                              avatarData={author?.avatar_data}
-                              sizeClass="w-9 h-9 text-[11px]"
-                            />
-                            <div className="min-w-0">
-                              <p className="text-xs font-extrabold truncate">
-                                {post.author_name}{' '}
-                                <span className="text-[var(--accent)] font-semibold">
-                                  {formatDisplayHandle(post.author_handle)}
-                                </span>
-                              </p>
-                              <p className="text-[10px] text-[var(--text-muted)] tabular-nums">
-                                {(post.created_at ?? '').slice(0, 10)}
-                              </p>
-                            </div>
-                          </button>
+                              className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                            >
+                              <AthleteAvatar
+                                firstName={authorFirst}
+                                lastName={authorLast}
+                                avatarData={knownAuthor?.avatar_data}
+                                sizeClass="w-9 h-9 text-[11px]"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-extrabold truncate">
+                                  {post.author_name}
+                                </p>
+                                <p className="text-[11px] truncate">
+                                  <span className="text-[#4EE388] font-semibold">
+                                    {formatDisplayHandle(post.author_handle)}
+                                  </span>{' '}
+                                  <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                                    · {(post.created_at ?? '').slice(0, 10)}
+                                  </span>
+                                </p>
+                              </div>
+                            </button>
 
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[10px] font-bold text-[var(--accent)] shrink-0">
-                            {post.post_type === 'cardio' ? (
-                              <Activity className="w-3 h-3" />
-                            ) : (
-                              <Dumbbell className="w-3 h-3" />
+                            {!isMine && (
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleFollow(authorObj)}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 repzy-press cursor-pointer ${
+                                  justFollowedAuthor ? 'repzy-set-checked' : ''
+                                } ${
+                                  isFollowingAuthor
+                                    ? 'bg-[var(--bg-main)] border border-[#4EE388]/60 text-[#4EE388]'
+                                    : 'bg-[#4EE388] text-black'
+                                }`}
+                              >
+                                {isFollowingAuthor ? 'Abonné ✓' : '+ S’abonner'}
+                              </button>
                             )}
-                            {post.post_type === 'cardio'
-                              ? 'Cardio'
-                              : post.post_type === 'workout'
-                                ? 'Musculation'
-                                : post.post_type === 'file'
-                                  ? 'Fichier'
-                                  : 'Note'}
-                          </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[10px] font-bold text-[var(--accent)]">
+                              {post.post_type === 'cardio' ? (
+                                <Activity className="w-3 h-3" />
+                              ) : (
+                                <Dumbbell className="w-3 h-3" />
+                              )}
+                              {post.post_type === 'cardio'
+                                ? 'Cardio'
+                                : post.post_type === 'workout'
+                                  ? 'Muscu'
+                                  : post.post_type === 'file'
+                                    ? 'Fichier'
+                                    : 'Note'}
+                            </span>
+
+                            {isMine && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteOwnPost(post)}
+                                aria-label="Supprimer cette publication"
+                                title="Supprimer cette publication"
+                                className="w-7 h-7 rounded-lg bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]/50 flex items-center justify-center repzy-press cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         {/* Photo Finish grand format */}
@@ -1639,23 +1909,25 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
 
                             <button
                               type="button"
+                              onClick={() => handleToggleComments(post.id)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border repzy-press cursor-pointer ${
+                                commentsOpen
+                                  ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+                                  : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              Commenter ({postComments.length})
+                            </button>
+
+                            <button
+                              type="button"
                               onClick={() => void handleShareExternalPost(post)}
                               aria-label="Partager à l’extérieur"
                               className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--accent)] inline-flex items-center gap-1 repzy-press cursor-pointer"
                             >
                               <Share2 className="w-3.5 h-3.5" />
                             </button>
-
-                            {post.author_id === myId && (
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteOwnPost(post)}
-                                aria-label="Supprimer ma publication"
-                                className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs font-bold text-[var(--danger)] inline-flex items-center gap-1 repzy-press cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
                           </div>
 
                           {post.attachment_name && post.attachment_data && (
@@ -1669,6 +1941,67 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                             </button>
                           )}
                         </div>
+
+                        {/* Section commentaires courts dépliable */}
+                        {commentsOpen && (
+                          <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5 animate-repzy-enter">
+                            {postComments.length === 0 ? (
+                              <p className="text-[11px] text-[var(--text-muted)]">
+                                Sois le premier à envoyer un encouragement !
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                                {postComments.map((cmt) => (
+                                  <div
+                                    key={cmt.id}
+                                    className="px-3 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs"
+                                  >
+                                    <span className="font-extrabold text-[#4EE388]">
+                                      {formatDisplayHandle(cmt.author_handle)}
+                                    </span>{' '}
+                                    <span className="text-[var(--text-primary)]">
+                                      {cmt.content}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleSubmitComment(post.id);
+                              }}
+                              className="flex items-center gap-2"
+                            >
+                              <input
+                                type="text"
+                                maxLength={240}
+                                value={commentDrafts[post.id] ?? ''}
+                                onChange={(e) =>
+                                  setCommentDrafts((prev) => ({
+                                    ...prev,
+                                    [post.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Envoie un encouragement…"
+                                aria-label="Écrire un commentaire"
+                                className="repzy-input text-sm py-2 min-h-10 flex-1"
+                              />
+                              <button
+                                type="submit"
+                                disabled={
+                                  !(commentDrafts[post.id] ?? '').trim() ||
+                                  sendingCommentPostId === post.id
+                                }
+                                aria-label="Envoyer le commentaire"
+                                className="w-10 h-10 rounded-xl bg-[#4EE388] text-black flex items-center justify-center shrink-0 repzy-press cursor-pointer disabled:opacity-40"
+                              >
+                                <Send className="w-4 h-4" />
+                              </button>
+                            </form>
+                          </div>
+                        )}
                       </article>
                     );
                   })
@@ -1678,10 +2011,81 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           )}
 
           {/* ================================================================
-           * ONGLET 2 : RECHERCHER & S'ABONNER (POTES)
+           * ONGLET 2 : RECHERCHER, DÉFIS 1V1 & S'ABONNER (POTES)
            * ================================================================ */}
           {subTab === 'friends' && (
             <div className="space-y-4">
+              {/* Duels 1v1 actifs de la semaine */}
+              {weeklyDuels.length > 0 && (
+                <section className="repzy-card p-4 space-y-3 animate-repzy-enter">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#4EE388] flex items-center gap-1.5">
+                      <Swords className="w-4 h-4" />
+                      Défis 1v1 en cours ({weeklyDuels.length})
+                    </h2>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {weeklyDuels.map((duel) => {
+                      const challenger = knownAthletesById.get(
+                        duel.challenger_id
+                      );
+                      const opponent = knownAthletesById.get(duel.opponent_id);
+                      const leftVal =
+                        duel.metric === 'weekly_score'
+                          ? challenger?.weekly_score ?? 0
+                          : challenger?.total_workouts ?? 0;
+                      const rightVal =
+                        duel.metric === 'weekly_score'
+                          ? opponent?.weekly_score ?? 0
+                          : opponent?.total_workouts ?? 0;
+                      const total = Math.max(1, leftVal + rightVal);
+                      const leftPct = Math.round((leftVal / total) * 100);
+                      const unit =
+                        duel.metric === 'weekly_score' ? 'pts' : 'séances';
+
+                      return (
+                        <div
+                          key={duel.id}
+                          className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-bold text-[var(--text-primary)] truncate">
+                              {duel.title}
+                            </span>
+                            <span className="text-[10px] text-[var(--text-muted)] shrink-0 tabular-nums">
+                              Fin {duel.ends_at_iso}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between text-xs font-extrabold tabular-nums">
+                            <span className="text-[#4EE388] truncate">
+                              {formatDisplayHandle(duel.challenger_handle)} ·{' '}
+                              {leftVal} {unit}
+                            </span>
+                            <span className="text-[var(--text-primary)] truncate">
+                              {rightVal} {unit} ·{' '}
+                              {formatDisplayHandle(duel.opponent_handle)}
+                            </span>
+                          </div>
+
+                          <div className="h-2 rounded-full bg-[var(--bg-main)] overflow-hidden flex border border-[var(--border-subtle)]">
+                            <div
+                              style={{ width: `${leftPct}%` }}
+                              className="h-full bg-[#4EE388] transition-all duration-300"
+                            />
+                            <div
+                              style={{ width: `${100 - leftPct}%` }}
+                              className="h-full bg-[#3F3F46] transition-all duration-300"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               {/* Carte mise en avant si arrivé depuis un lien d'invitation ?invite=pseudo */}
               {inviteHandle && (
                 <section className="p-4 rounded-2xl bg-[#080808] border border-[#4EE388] space-y-3 animate-repzy-enter shadow-[0_0_24px_rgba(78,227,136,0.14)]">
@@ -1864,29 +2268,41 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                             </div>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleFollow(athlete)}
-                            className={`min-h-10 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 repzy-press cursor-pointer ${
-                              justFollowed ? 'repzy-set-checked' : ''
-                            } ${
-                              isFollowing
-                                ? 'bg-[var(--bg-main)] border border-[#4EE388] text-[#4EE388]'
-                                : 'bg-[#4EE388] text-black'
-                            }`}
-                          >
-                            {isFollowing ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 stroke-[2.8]" />
-                                Abonné ✓
-                              </>
-                            ) : (
-                              <>
-                                <UserPlus className="w-3.5 h-3.5" />
-                                S’abonner
-                              </>
-                            )}
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setDuelTargetAthlete(athlete)}
+                              aria-label={`Défier ${athlete.first_name} en 1v1`}
+                              title="Défier en 1v1"
+                              className="w-10 h-10 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] hover:border-[#4EE388] text-[#4EE388] flex items-center justify-center repzy-press cursor-pointer"
+                            >
+                              <Swords className="w-4 h-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleFollow(athlete)}
+                              className={`min-h-10 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 repzy-press cursor-pointer ${
+                                justFollowed ? 'repzy-set-checked' : ''
+                              } ${
+                                isFollowing
+                                  ? 'bg-[var(--bg-main)] border border-[#4EE388] text-[#4EE388]'
+                                  : 'bg-[#4EE388] text-black'
+                              }`}
+                            >
+                              {isFollowing ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 stroke-[2.8]" />
+                                  Abonné ✓
+                                </>
+                              ) : (
+                                <>
+                                  <UserPlus className="w-3.5 h-3.5" />
+                                  S’abonner
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -2492,20 +2908,31 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                                   {(post.created_at ?? '').slice(0, 10)}
                                 </p>
                               </div>
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[10px] font-bold text-[var(--accent)] shrink-0">
-                                {post.post_type === 'cardio' ? (
-                                  <Activity className="w-3 h-3" />
-                                ) : (
-                                  <Dumbbell className="w-3 h-3" />
-                                )}
-                                {post.post_type === 'cardio'
-                                  ? 'Cardio'
-                                  : post.post_type === 'workout'
-                                    ? 'Muscu'
-                                    : post.post_type === 'file'
-                                      ? 'Fichier'
-                                      : 'Note'}
-                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[10px] font-bold text-[var(--accent)]">
+                                  {post.post_type === 'cardio' ? (
+                                    <Activity className="w-3 h-3" />
+                                  ) : (
+                                    <Dumbbell className="w-3 h-3" />
+                                  )}
+                                  {post.post_type === 'cardio'
+                                    ? 'Cardio'
+                                    : post.post_type === 'workout'
+                                      ? 'Muscu'
+                                      : post.post_type === 'file'
+                                        ? 'Fichier'
+                                        : 'Note'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteOwnPost(post)}
+                                  aria-label="Supprimer cette publication"
+                                  title="Supprimer cette publication"
+                                  className="w-7 h-7 rounded-lg bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger)]/50 flex items-center justify-center repzy-press cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
 
                             {post.summary && (
@@ -2589,156 +3016,340 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       </main>
 
       {/* ================================================================
-       * MODAL : FICHE PROFIL D'UN ATHLÈTE (POTE)
+       * VUE DÉDIÉE : PAGE PROFIL PUBLIQUE COMPLÈTE D'UN ATHLÈTE
        * ================================================================ */}
       {selectedAthlete && (
-        <div
-          className="fixed inset-0 z-[60] bg-black/85 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setSelectedAthlete(null)}
-        >
-          <div
-            className="w-full max-w-lg max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#080808] border border-[var(--border-subtle)] p-5 space-y-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <AthleteAvatar
-                  firstName={selectedAthlete.first_name}
-                  lastName={selectedAthlete.last_name}
-                  avatarData={selectedAthlete.avatar_data}
-                  sizeClass="w-14 h-14 text-base"
-                />
-                <div className="min-w-0">
-                  <h2 className="text-base font-black truncate">
-                    {selectedAthlete.first_name} {selectedAthlete.last_name}
-                  </h2>
-                  <p className="text-xs font-bold text-[var(--accent)] truncate">
-                    {formatDisplayHandle(selectedAthlete.handle)}
-                  </p>
-                  <p className="text-[11px] text-[var(--text-secondary)]">
-                    {selectedAthlete.morphology}
-                  </p>
-                </div>
-              </div>
-
+        <div className="fixed inset-0 z-[55] flex flex-col w-full h-dvh overflow-hidden bg-[var(--bg-main)] text-[var(--text-primary)] animate-repzy-enter">
+          <header className="shrink-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-main)] pt-[max(0.75rem,env(safe-area-inset-top))]">
+            <div className="max-w-2xl mx-auto px-4 h-12 flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedAthlete(null)}
+                className="inline-flex items-center gap-1.5 min-h-10 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs font-bold hover:border-[var(--accent)] transition cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4 text-[var(--accent)]" />
+                Retour
+              </button>
+
+              <div className="text-center min-w-0">
+                <h1 className="text-sm font-extrabold truncate">
+                  {selectedAthlete.first_name} {selectedAthlete.last_name}
+                </h1>
+                <p className="text-[10px] font-bold text-[#4EE388] truncate">
+                  {formatDisplayHandle(selectedAthlete.handle)}
+                </p>
+              </div>
+
+              <div className="w-16 shrink-0" aria-hidden="true" />
+            </div>
+          </header>
+
+          <main className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain pb-[max(2rem,env(safe-area-inset-bottom))]">
+            <div className="max-w-2xl w-full mx-auto px-4 pt-4 space-y-4">
+              <section className="repzy-card p-5 space-y-4">
+                <div className="flex items-start gap-4">
+                  <AthleteAvatar
+                    firstName={selectedAthlete.first_name}
+                    lastName={selectedAthlete.last_name}
+                    avatarData={selectedAthlete.avatar_data}
+                    sizeClass="w-20 h-20 text-xl"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <h2 className="text-lg font-black truncate leading-tight">
+                      {selectedAthlete.first_name} {selectedAthlete.last_name}
+                    </h2>
+                    <p className="text-xs font-extrabold text-[#4EE388] truncate">
+                      {formatDisplayHandle(selectedAthlete.handle)}
+                    </p>
+                    <p className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                      {selectedAthlete.morphology} · Score{' '}
+                      <strong className="text-[#4EE388]">
+                        {selectedAthlete.weekly_score}/100
+                      </strong>{' '}
+                      · {Number(selectedAthlete.total_km).toFixed(1)} km
+                    </p>
+                    {selectedAthlete.bio && (
+                      <p className="text-xs text-[var(--text-primary)] leading-relaxed pt-1">
+                        {selectedAthlete.bio}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3 compteurs publics : Séances publiées, Abonnés, Abonnements */}
+                <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                  <div className="p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                    <p className="text-lg font-black">
+                      {selectedAthletePosts.length}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Séances publiées
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                    <p className="text-lg font-black text-[#4EE388]">
+                      {selectedAthleteCounts.followersCount}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Abonnés
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                    <p className="text-lg font-black">
+                      {selectedAthleteCounts.followingCount}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Abonnements
+                    </p>
+                  </div>
+                </div>
+
+                {/* Boutons principaux : S'abonner + Défier en 1v1 */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleFollow(selectedAthlete)}
+                    disabled={!onlineStatus.ready}
+                    className={`min-h-11 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 repzy-press cursor-pointer ${
+                      justFollowedIds.has(selectedAthlete.id)
+                        ? 'repzy-set-checked'
+                        : ''
+                    } ${
+                      followingIds.has(selectedAthlete.id)
+                        ? 'bg-[var(--bg-main)] border border-[#4EE388] text-[#4EE388]'
+                        : 'bg-[#4EE388] text-black'
+                    }`}
+                  >
+                    {followingIds.has(selectedAthlete.id) ? (
+                      <>
+                        <Check className="w-4 h-4 stroke-[2.8]" />
+                        Abonné ✓
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="w-4 h-4" />
+                        S’abonner
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDuelTargetAthlete(selectedAthlete)}
+                    className="min-h-11 rounded-xl bg-[var(--bg-elevated)] border border-[#4EE388]/60 hover:border-[#4EE388] text-xs font-extrabold text-[#4EE388] inline-flex items-center justify-center gap-1.5 repzy-press cursor-pointer"
+                  >
+                    <Swords className="w-4 h-4" />
+                    Défier en 1v1
+                  </button>
+                </div>
+              </section>
+
+              {/* Publications complètes de cet athlète */}
+              <section className="space-y-3">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)] px-1">
+                  Publications ({selectedAthletePosts.length})
+                </h3>
+                {loadingAthletePosts ? (
+                  <p className="text-xs text-[var(--text-muted)] text-center py-6">
+                    Chargement des séances…
+                  </p>
+                ) : selectedAthletePosts.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)] text-center py-6 bg-[var(--bg-elevated)] rounded-2xl border border-[var(--border-subtle)]">
+                    Aucune publication partagée pour le moment.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {selectedAthletePosts.map((post) => {
+                      const respected = respectedPostIds.has(post.id);
+                      const postComments = commentsByPost[post.id] ?? [];
+                      const commentsOpen = openCommentsPostIds.has(post.id);
+                      return (
+                        <article
+                          key={post.id}
+                          className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2.5"
+                        >
+                          {post.image_data && (
+                            <img
+                              src={post.image_data}
+                              alt={post.title}
+                              loading="lazy"
+                              className="w-full max-h-96 object-contain rounded-xl bg-black border border-[var(--border-subtle)]"
+                            />
+                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-extrabold truncate">
+                              {post.title}
+                            </p>
+                            <span className="text-[10px] text-[var(--text-muted)] tabular-nums shrink-0">
+                              {(post.created_at ?? '').slice(0, 10)}
+                            </span>
+                          </div>
+                          {post.summary && (
+                            <p className="text-xs font-semibold text-[#4EE388] tabular-nums">
+                              {post.summary}
+                            </p>
+                          )}
+                          {post.note && (
+                            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                              {post.note}
+                            </p>
+                          )}
+
+                          <div className="flex items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                            <button
+                              type="button"
+                              onClick={() => void handleRespectPost(post)}
+                              disabled={respected || !onlineStatus.ready}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 border repzy-press cursor-pointer ${
+                                respected
+                                  ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+                                  : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <Flame
+                                className={`w-3.5 h-3.5 text-[var(--accent)] ${
+                                  respected ? 'fill-current' : ''
+                                }`}
+                              />
+                              Respect ({post.respect_count ?? 0})
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleToggleComments(post.id)}
+                              className="px-3 py-1.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs font-bold text-[var(--text-secondary)] inline-flex items-center gap-1.5 repzy-press cursor-pointer"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              Commenter ({postComments.length})
+                            </button>
+                          </div>
+
+                          {commentsOpen && (
+                            <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                              {postComments.map((cmt) => (
+                                <div
+                                  key={cmt.id}
+                                  className="px-3 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] text-xs"
+                                >
+                                  <span className="font-extrabold text-[#4EE388]">
+                                    {formatDisplayHandle(cmt.author_handle)}
+                                  </span>{' '}
+                                  <span>{cmt.content}</span>
+                                </div>
+                              ))}
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  void handleSubmitComment(post.id);
+                                }}
+                                className="flex items-center gap-2"
+                              >
+                                <input
+                                  type="text"
+                                  maxLength={240}
+                                  value={commentDrafts[post.id] ?? ''}
+                                  onChange={(e) =>
+                                    setCommentDrafts((prev) => ({
+                                      ...prev,
+                                      [post.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Envoie un encouragement…"
+                                  className="repzy-input text-sm py-2 min-h-10 flex-1"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={
+                                    !(commentDrafts[post.id] ?? '').trim() ||
+                                    sendingCommentPostId === post.id
+                                  }
+                                  className="w-10 h-10 rounded-xl bg-[#4EE388] text-black flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40"
+                                >
+                                  <Send className="w-4 h-4" />
+                                </button>
+                              </form>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          </main>
+        </div>
+      )}
+
+      {/* ================================================================
+       * MODAL : LANCER UN DÉFI 1V1 DE LA SEMAINE
+       * ================================================================ */}
+      {duelTargetAthlete && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setDuelTargetAthlete(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-[#080808] border border-[#4EE388]/50 p-5 space-y-4 shadow-2xl animate-repzy-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="text-base font-black text-white flex items-center gap-2">
+                  <Swords className="w-4 h-4 text-[#4EE388]" />
+                  Défier en 1v1
+                </h2>
+                <p className="text-xs text-[#A1A1AA]">
+                  Choisis le défi de la semaine contre{' '}
+                  <strong className="text-[#4EE388]">
+                    {formatDisplayHandle(duelTargetAthlete.handle)}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuelTargetAthlete(null)}
                 aria-label="Fermer"
-                className="w-9 h-9 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer shrink-0"
+                className="w-8 h-8 rounded-xl bg-[#121212] border border-[#1C1C1C] flex items-center justify-center text-[#A1A1AA] hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {selectedAthlete.bio && (
-              <p className="text-xs text-[var(--text-secondary)] leading-relaxed bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-xl p-3">
-                {selectedAthlete.bio}
-              </p>
-            )}
-
-            {/* Stats clés de l'athlète */}
-            <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
-              <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                <p className="text-base font-black text-[var(--accent)]">
-                  {selectedAthlete.weekly_score}/100
-                </p>
-                <p className="text-[10px] text-[var(--text-secondary)]">
-                  Score semaine
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                <p className="text-base font-black">
-                  {selectedAthlete.total_workouts}
-                </p>
-                <p className="text-[10px] text-[var(--text-secondary)]">
-                  Séances
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
-                <p className="text-base font-black">
-                  {Number(selectedAthlete.total_km).toFixed(1)} km
-                </p>
-                <p className="text-[10px] text-[var(--text-secondary)]">
-                  Distance
-                </p>
-              </div>
-            </div>
-
-            {/* Bouton S'abonner / Abonné */}
-            <button
-              type="button"
-              onClick={() => void handleToggleFollow(selectedAthlete)}
-              disabled={!onlineStatus.ready}
-              className={`w-full min-h-11 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                followingIds.has(selectedAthlete.id)
-                  ? 'bg-[var(--bg-main)] border border-[var(--accent)] text-[var(--accent)]'
-                  : 'bg-[#4EE388] text-black'
-              }`}
-            >
-              {followingIds.has(selectedAthlete.id) ? (
-                <>
-                  <Check className="w-4 h-4 stroke-[2.8]" />
-                  Abonné ✓
-                </>
-              ) : (
-                <>
-                  <UserPlus className="w-4 h-4" />
-                  S’abonner à {selectedAthlete.first_name}
-                </>
-              )}
-            </button>
-
-            {/* Galerie & publications récentes de cet athlète */}
             <div className="space-y-2.5">
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
-                Séances &amp; Photos ({selectedAthletePosts.length})
-              </h3>
-              {loadingAthletePosts ? (
-                <p className="text-xs text-[var(--text-muted)] text-center py-4">
-                  Chargement des séances…
+              <button
+                type="button"
+                disabled={creatingDuel}
+                onClick={() =>
+                  void handleCreateDuel(duelTargetAthlete, 'weekly_score')
+                }
+                className="w-full p-3.5 rounded-2xl bg-[#121212] border border-[#1C1C1C] hover:border-[#4EE388] text-left space-y-1 repzy-press cursor-pointer disabled:opacity-50"
+              >
+                <p className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                  <Trophy className="w-3.5 h-3.5 text-[#4EE388]" />
+                  Meilleur score REPZY d’ici dimanche
                 </p>
-              ) : selectedAthletePosts.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)] text-center py-4 bg-[var(--bg-elevated)] rounded-xl border border-[var(--border-subtle)]">
-                  Aucune publication partagée pour le moment.
+                <p className="text-[11px] text-[#A1A1AA]">
+                  Compare votre score hebdomadaire sur 100 en temps réel.
                 </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {selectedAthletePosts.map((post) => (
-                    <div
-                      key={post.id}
-                      className="p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2"
-                    >
-                      {post.image_data && (
-                        <img
-                          src={post.image_data}
-                          alt={post.title}
-                          loading="lazy"
-                          className="w-full max-h-80 object-contain rounded-xl bg-black border border-[var(--border-subtle)]"
-                        />
-                      )}
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-extrabold truncate">
-                          {post.title}
-                        </p>
-                        <span className="text-[10px] text-[var(--text-muted)] tabular-nums shrink-0">
-                          {post.created_at.slice(0, 10)}
-                        </span>
-                      </div>
-                      {post.summary && (
-                        <p className="text-[11px] font-semibold text-[var(--accent)] tabular-nums">
-                          {post.summary}
-                        </p>
-                      )}
-                      {post.note && (
-                        <p className="text-xs text-[var(--text-secondary)]">
-                          {post.note}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
+              </button>
+
+              <button
+                type="button"
+                disabled={creatingDuel}
+                onClick={() =>
+                  void handleCreateDuel(duelTargetAthlete, 'total_workouts')
+                }
+                className="w-full p-3.5 rounded-2xl bg-[#121212] border border-[#1C1C1C] hover:border-[#4EE388] text-left space-y-1 repzy-press cursor-pointer disabled:opacity-50"
+              >
+                <p className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                  <Dumbbell className="w-3.5 h-3.5 text-[#4EE388]" />
+                  Plus de séances cette semaine
+                </p>
+                <p className="text-[11px] text-[#A1A1AA]">
+                  Celui qui valide le plus d’entraînements remporte le duel.
+                </p>
+              </button>
             </div>
           </div>
         </div>
