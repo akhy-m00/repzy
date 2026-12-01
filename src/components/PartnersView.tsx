@@ -230,6 +230,20 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     void loadOfflinePhotos();
   }, [loadOfflinePhotos]);
 
+  // Normalisation défensive des données locales (compatibilité profils v1 -> v2.0)
+  const safeWorkouts = useMemo(
+    () => (Array.isArray(workouts) ? workouts : []),
+    [workouts]
+  );
+  const safeCardioSessions = useMemo(
+    () => (Array.isArray(cardioSessions) ? cardioSessions : []),
+    [cardioSessions]
+  );
+  const safePlannedSessions = useMemo(
+    () => (Array.isArray(plannedSessions) ? plannedSessions : []),
+    [plannedSessions]
+  );
+
   // Identité & métriques locales de l'athlète
   const myId = useMemo(() => resolveAthleteOnlineId(profile), [profile]);
   const { firstName, lastName, fullName } = useMemo(
@@ -237,28 +251,31 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     [profile]
   );
   const myHandle = useMemo(() => {
-    if (profile.socialHandle && profile.socialHandle.trim().length > 1) {
+    if (profile?.socialHandle && profile.socialHandle.trim().length > 1) {
       return formatCustomHandle(profile.socialHandle);
     }
     return buildAthleteHandle(firstName, lastName, myId);
-  }, [profile.socialHandle, firstName, lastName, myId]);
+  }, [profile?.socialHandle, firstName, lastName, myId]);
 
   const myWeeklyScore = useMemo(() => {
     const monday = getMondayISO(new Date().toISOString().slice(0, 10));
     return calculateWeeklyScore({
       weekStartISO: monday,
-      workouts,
-      cardioSessions,
-      plannedSessions,
+      workouts: safeWorkouts,
+      cardioSessions: safeCardioSessions,
+      plannedSessions: safePlannedSessions,
     });
-  }, [workouts, cardioSessions, plannedSessions]);
+  }, [safeWorkouts, safeCardioSessions, safePlannedSessions]);
 
   const myTotalKm = useMemo(
     () =>
       Math.round(
-        cardioSessions.reduce((sum, c) => sum + c.distanceKm, 0) * 100
+        safeCardioSessions.reduce(
+          (sum, c) => sum + (Number(c?.distanceKm) || 0),
+          0
+        ) * 100
       ) / 100,
-    [cardioSessions]
+    [safeCardioSessions]
   );
 
   const myAthlete: OnlineAthlete = useMemo(
@@ -267,24 +284,24 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       first_name: firstName,
       last_name: lastName,
       handle: myHandle,
-      morphology: profile.morphologie,
+      morphology: profile?.morphologie || 'ectomorphe',
       weekly_score: myWeeklyScore.score,
-      total_workouts: workouts.length + cardioSessions.length,
+      total_workouts: safeWorkouts.length + safeCardioSessions.length,
       total_km: myTotalKm,
-      bio: profile.socialBio ?? '',
-      avatar_data: profile.avatarDataUrl ?? null,
+      bio: profile?.socialBio ?? '',
+      avatar_data: profile?.avatarDataUrl ?? null,
     }),
     [
       myId,
       firstName,
       lastName,
       myHandle,
-      profile.morphologie,
-      profile.socialBio,
-      profile.avatarDataUrl,
+      profile?.morphologie,
+      profile?.socialBio,
+      profile?.avatarDataUrl,
       myWeeklyScore.score,
-      workouts.length,
-      cardioSessions.length,
+      safeWorkouts.length,
+      safeCardioSessions.length,
       myTotalKm,
     ]
   );
@@ -565,23 +582,29 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     }
     if (value.startsWith('w:')) {
       const idx = Number(value.slice(2));
-      const w = workouts[idx];
+      const w = safeWorkouts[idx];
       if (!w) return;
-      const setsCount = w.exercices.reduce(
-        (acc, ex) => acc + ex.series.filter((s) => s.validee).length,
+      const exList = Array.isArray(w.exercices) ? w.exercices : [];
+      const setsCount = exList.reduce(
+        (acc, ex) =>
+          acc +
+          (Array.isArray(ex?.series) ? ex.series : []).filter((s) => s?.validee)
+            .length,
         0
       );
+      const volKg = Number(w.volumeTotalKg) || 0;
+      const durMin = Number(w.dureeMinutes) || 0;
       setPostType('workout');
-      setPostTitle(w.programmeNom);
-      setPostDateISO(w.dateISO);
+      setPostTitle(w.programmeNom || 'Séance Musculation');
+      setPostDateISO(w.dateISO || new Date().toISOString().slice(0, 10));
       setPostSummary(
-        `${w.exercices.length} exos · ${setsCount} séries · ${w.volumeTotalKg.toLocaleString('fr-FR')} kg · ${w.dureeMinutes} min`
+        `${exList.length} exos · ${setsCount} séries · ${volKg.toLocaleString('fr-FR')} kg · ${durMin} min`
       );
       setPostMetrics({
-        volumeKg: w.volumeTotalKg,
+        volumeKg: volKg,
         setsCount,
-        exercisesCount: w.exercices.length,
-        durationLabel: `${w.dureeMinutes} min`,
+        exercisesCount: exList.length,
+        durationLabel: `${durMin} min`,
         weeklyScore: myWeeklyScore.score,
         musclesWorked: w.musclesWorked,
       });
@@ -589,25 +612,32 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     }
     if (value.startsWith('c:')) {
       const idx = Number(value.slice(2));
-      const c = cardioSessions[idx];
+      const c = safeCardioSessions[idx];
       if (!c) return;
-      const meta = CARDIO_ACTIVITIES[c.activity];
+      const meta = CARDIO_ACTIVITIES[c.activity] ?? {
+        label: 'Cardio',
+        shortLabel: 'Cardio',
+      };
+      const distKm = Number(c.distanceKm) || 0;
+      const durSec = Number(c.durationSeconds) || 0;
       const paceOrSpeed =
         c.activity === 'velo_exterieur'
-          ? `${c.avgSpeedKmh} km/h`
-          : c.avgPaceFormatted;
+          ? `${c.avgSpeedKmh ?? 0} km/h`
+          : c.avgPaceFormatted || '--:-- /km';
       setPostType('cardio');
-      setPostTitle(`${meta.label} · ${c.distanceKm.toFixed(2)} km`);
-      setPostDateISO(c.dateISO);
+      setPostTitle(`${meta.label} · ${distKm.toFixed(2)} km`);
+      setPostDateISO(c.dateISO || new Date().toISOString().slice(0, 10));
       setPostSummary(
-        `${formatCardioDuration(c.durationSeconds, false)} · ${paceOrSpeed} · ${c.caloriesKcal} kcal`
+        `${formatCardioDuration(durSec, false)} · ${paceOrSpeed} · ${c.caloriesKcal ?? 0} kcal`
       );
       setPostMetrics({
-        distanceKm: c.distanceKm,
-        durationLabel: formatCardioDuration(c.durationSeconds, false),
+        distanceKm: distKm,
+        durationLabel: formatCardioDuration(durSec, false),
         paceOrSpeed,
         weeklyScore: myWeeklyScore.score,
-        routePoints: c.routePoints?.map((p) => ({ lat: p.lat, lon: p.lon })),
+        routePoints: Array.isArray(c.routePoints)
+          ? c.routePoints.map((p) => ({ lat: p.lat, lon: p.lon }))
+          : [],
       });
     }
   };
@@ -1206,13 +1236,14 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                   feedPosts.map((post, postIdx) => {
                     const respected = respectedPostIds.has(post.id);
                     const author = knownAthletesById.get(post.author_id);
+                    const authorNameSafe = post.author_name || 'Athlète REPZY';
                     const authorFirst =
                       author?.first_name ??
-                      post.author_name.split(' ')[0] ??
+                      authorNameSafe.split(' ')[0] ??
                       'Athlète';
                     const authorLast =
                       author?.last_name ??
-                      post.author_name.split(' ').slice(1).join(' ');
+                      authorNameSafe.split(' ').slice(1).join(' ');
 
                     return (
                       <article
@@ -1243,7 +1274,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                                 </span>
                               </p>
                               <p className="text-[10px] text-[var(--text-muted)] tabular-nums">
-                                {post.created_at.slice(0, 10)}
+                                {(post.created_at ?? '').slice(0, 10)}
                               </p>
                             </div>
                           </button>
@@ -1544,15 +1575,17 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                       </option>
                     )}
                     <option value="note">Note libre / Fichier</option>
-                    {workouts.slice(0, 12).map((w, idx) => (
+                    {safeWorkouts.slice(0, 12).map((w, idx) => (
                       <option key={`w-${w.id ?? idx}`} value={`w:${idx}`}>
-                        Muscu · {w.dateISO} · {w.programmeNom} ({w.volumeTotalKg} kg)
+                        Muscu · {w.dateISO ?? ''} · {w.programmeNom || 'Séance'} (
+                        {Number(w.volumeTotalKg) || 0} kg)
                       </option>
                     ))}
-                    {cardioSessions.slice(0, 12).map((c, idx) => (
+                    {safeCardioSessions.slice(0, 12).map((c, idx) => (
                       <option key={`c-${c.id ?? idx}`} value={`c:${idx}`}>
-                        Cardio · {c.dateISO} · {CARDIO_ACTIVITIES[c.activity].shortLabel} (
-                        {c.distanceKm.toFixed(2)} km)
+                        Cardio · {c.dateISO ?? ''} ·{' '}
+                        {CARDIO_ACTIVITIES[c.activity]?.shortLabel ?? 'Cardio'} (
+                        {(Number(c.distanceKm) || 0).toFixed(2)} km)
                       </option>
                     ))}
                   </select>
@@ -1755,7 +1788,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                   </div>
                   <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
                     <p className="text-sm font-black">
-                      {workouts.length + cardioSessions.length}
+                      {safeWorkouts.length + safeCardioSessions.length}
                     </p>
                     <p className="text-[10px] text-[var(--text-secondary)]">
                       Séances

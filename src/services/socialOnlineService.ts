@@ -213,25 +213,31 @@ function getSupabaseClient(): SupabaseClient | null {
   const { ready } = getOnlineSocialStatus();
   if (!ready || !SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
   if (!cachedClient) {
-    cachedClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    });
+    try {
+      cachedClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      });
+    } catch {
+      return null;
+    }
   }
   return cachedClient;
 }
 
-export function resolveAthleteNames(profile: ProfilUtilisateur): {
+export function resolveAthleteNames(
+  profile?: ProfilUtilisateur | null
+): {
   firstName: string;
   lastName: string;
   fullName: string;
 } {
-  const parts = (profile.nom || 'Athlète REPZY').trim().split(/\s+/);
-  const firstName = profile.prenom?.trim() || parts[0] || 'Athlète';
+  const parts = (profile?.nom || 'Athlète REPZY').trim().split(/\s+/);
+  const firstName = profile?.prenom?.trim() || parts[0] || 'Athlète';
   const lastName =
-    profile.nomFamille?.trim() || parts.slice(1).join(' ') || 'REPZY';
+    profile?.nomFamille?.trim() || parts.slice(1).join(' ') || 'REPZY';
   const fullName = `${firstName} ${lastName}`.trim();
   return { firstName, lastName, fullName };
 }
@@ -245,8 +251,10 @@ export class SocialServiceError extends Error {
   }
 }
 
-export function resolveAthleteOnlineId(profile: ProfilUtilisateur): string {
-  if (profile.athleteKey && profile.athleteKey.trim().length >= 4) {
+export function resolveAthleteOnlineId(
+  profile?: ProfilUtilisateur | null
+): string {
+  if (profile?.athleteKey && profile.athleteKey.trim().length >= 4) {
     return profile.athleteKey.trim();
   }
   const storageKey = 'repzy_local_athlete_id';
@@ -261,7 +269,7 @@ export function resolveAthleteOnlineId(profile: ProfilUtilisateur): string {
     // Ignore storage access errors
   }
 
-  const clean = (profile.nom || 'athlete')
+  const clean = (profile?.nom || 'athlete')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()

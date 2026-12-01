@@ -788,14 +788,29 @@ export function calculateWeeklyScore(params: {
   const weekStartISO = getMondayISO(params.weekStartISO);
   const weekEndISO = addDaysISO(weekStartISO, 6);
 
-  const weekWorkouts = params.workouts.filter(
-    (w) => w.dateISO >= weekStartISO && w.dateISO <= weekEndISO
+  const workoutsList = Array.isArray(params.workouts) ? params.workouts : [];
+  const cardioList = Array.isArray(params.cardioSessions)
+    ? params.cardioSessions
+    : [];
+  const plannedList = Array.isArray(params.plannedSessions)
+    ? params.plannedSessions
+    : [];
+
+  const weekWorkouts = workoutsList.filter(
+    (w) =>
+      typeof w?.dateISO === 'string' &&
+      w.dateISO >= weekStartISO &&
+      w.dateISO <= weekEndISO
   );
-  const weekCardio = params.cardioSessions.filter(
-    (c) => c.dateISO >= weekStartISO && c.dateISO <= weekEndISO
+  const weekCardio = cardioList.filter(
+    (c) =>
+      typeof c?.dateISO === 'string' &&
+      c.dateISO >= weekStartISO &&
+      c.dateISO <= weekEndISO
   );
-  const weekPlannedCount = (params.plannedSessions ?? []).filter(
+  const weekPlannedCount = plannedList.filter(
     (s) =>
+      typeof s?.dateISO === 'string' &&
       s.dateISO >= weekStartISO &&
       s.dateISO <= weekEndISO &&
       s.status !== 'repos' &&
@@ -830,12 +845,16 @@ export function calculateWeeklyScore(params: {
 
   // 2. Volume & Intensité (35 pts)
   const allSeries = weekWorkouts.flatMap((w) =>
-    w.exercices.flatMap((ex) => ex.series)
+    (Array.isArray(w?.exercices) ? w.exercices : []).flatMap((ex) =>
+      Array.isArray(ex?.series) ? ex.series : []
+    )
   );
-  const validatedSeries = allSeries.filter((s) => s.validee);
+  const validatedSeries = allSeries.filter((s) => Boolean(s?.validee));
   const disc = calculatePlannedVsCompleted(validatedSeries);
   const totalCardioKm =
-    Math.round(weekCardio.reduce((s, c) => s + c.distanceKm, 0) * 100) / 100;
+    Math.round(
+      weekCardio.reduce((s, c) => s + (Number(c?.distanceKm) || 0), 0) * 100
+    ) / 100;
 
   // Jusqu'à 20 pts pour le volume de séries (ou km cardio), + 15 pts pour la discipline
   const effortUnits = validatedSeries.length + totalCardioKm * 2;
@@ -856,10 +875,10 @@ export function calculateWeeklyScore(params: {
   let coreOrCardio = weekCardio.length > 0;
 
   for (const w of weekWorkouts) {
-    for (const ex of w.exercices) {
-      const label = ex.groupeMusculaire?.trim() || 'Musculation';
+    for (const ex of Array.isArray(w?.exercices) ? w.exercices : []) {
+      const label = ex?.groupeMusculaire?.trim() || 'Musculation';
       muscleCounts.set(label, (muscleCounts.get(label) ?? 0) + 1);
-      const z = classifyMuscleZone(label, ex.zoneCorps);
+      const z = classifyMuscleZone(label, ex?.zoneCorps);
       if (z === 'upper') upper = true;
       if (z === 'lower') lower = true;
       if (z === 'core') coreOrCardio = true;

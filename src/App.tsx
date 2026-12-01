@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Calendar,
@@ -42,16 +42,11 @@ import { CalendarTab } from './components/CalendarTab';
 import { LiveWorkoutTab } from './components/LiveWorkoutTab';
 import { CardioTab } from './components/CardioTab';
 import { StatsTab } from './components/StatsTab';
-import type {
-  PartnersTab,
-  ShareDraftPayload,
+import {
+  PartnersView,
+  type PartnersTab,
+  type ShareDraftPayload,
 } from './components/PartnersView';
-
-const PartnersView = lazy(() =>
-  import('./components/PartnersView').then((m) => ({
-    default: m.PartnersView,
-  }))
-);
 
 interface PartnersErrorBoundaryProps {
   onClose: () => void;
@@ -60,6 +55,7 @@ interface PartnersErrorBoundaryProps {
 
 interface PartnersErrorBoundaryState {
   hasError: boolean;
+  errorMessage: string;
   retryKey: number;
 }
 
@@ -67,10 +63,22 @@ class PartnersErrorBoundary extends React.Component<
   PartnersErrorBoundaryProps,
   PartnersErrorBoundaryState
 > {
-  state: PartnersErrorBoundaryState = { hasError: false, retryKey: 0 };
+  state: PartnersErrorBoundaryState = {
+    hasError: false,
+    errorMessage: '',
+    retryKey: 0,
+  };
 
-  static getDerivedStateFromError(): Partial<PartnersErrorBoundaryState> {
-    return { hasError: true };
+  static getDerivedStateFromError(
+    error: unknown
+  ): Partial<PartnersErrorBoundaryState> {
+    const message =
+      error instanceof Error
+        ? error.message
+        : typeof error === 'string'
+          ? error
+          : 'Erreur inconnue';
+    return { hasError: true, errorMessage: message };
   }
 
   render() {
@@ -101,6 +109,7 @@ class PartnersErrorBoundary extends React.Component<
                 onClick={() =>
                   this.setState((s) => ({
                     hasError: false,
+                    errorMessage: '',
                     retryKey: s.retryKey + 1,
                   }))
                 }
@@ -109,6 +118,11 @@ class PartnersErrorBoundary extends React.Component<
                 Réessayer
               </button>
             </div>
+            {this.state.errorMessage && (
+              <p className="text-[10px] font-mono text-[#71717A] break-all pt-1">
+                {this.state.errorMessage}
+              </p>
+            )}
           </div>
         </div>
       );
@@ -1017,34 +1031,23 @@ export default function App() {
             setShareDraft(null);
           }}
         >
-          <Suspense
-            fallback={
-              <div className="fixed inset-0 z-40 bg-[#000000] text-white flex flex-col items-center justify-center gap-3 p-6">
-                <div className="w-8 h-8 rounded-full border-2 border-[#4EE388] border-t-transparent animate-spin" />
-                <p className="text-xs font-bold text-[#A1A1AA]">
-                  Chargement de Partenaires &amp; Compétition…
-                </p>
-              </div>
-            }
-          >
-            <PartnersView
-              profile={profile}
-              workouts={workouts}
-              cardioSessions={cardioSessions}
-              plannedSessions={plannedSessions}
-              prefillShare={shareDraft}
-              initialTab={partnersInitialTab}
-              onClearPrefillShare={() => setShareDraft(null)}
-              onSaveProfile={handleSaveProfile}
-              onNotificationsChanged={setSocialNotifCount}
-              onClose={() => {
-                setPartnersOpen(false);
-                setPartnersInitialTab('feed');
-                setShareDraft(null);
-              }}
-              onNotify={showToast}
-            />
-          </Suspense>
+          <PartnersView
+            profile={profile}
+            workouts={workouts}
+            cardioSessions={cardioSessions}
+            plannedSessions={plannedSessions}
+            prefillShare={shareDraft}
+            initialTab={partnersInitialTab}
+            onClearPrefillShare={() => setShareDraft(null)}
+            onSaveProfile={handleSaveProfile}
+            onNotificationsChanged={setSocialNotifCount}
+            onClose={() => {
+              setPartnersOpen(false);
+              setPartnersInitialTab('feed');
+              setShareDraft(null);
+            }}
+            onNotify={showToast}
+          />
         </PartnersErrorBoundary>
       )}
 

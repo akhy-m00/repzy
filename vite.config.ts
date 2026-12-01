@@ -61,6 +61,7 @@ export default defineConfig({
     }),
   ],
   build: {
+    chunkSizeWarningLimit: 650,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -68,23 +69,20 @@ export default defineConfig({
             if (id.includes('html2canvas')) {
               return 'vendor-html2canvas';
             }
-            if (id.includes('canvg') || id.includes('stackblur') || id.includes('core-js') || id.includes('svg-pathdata')) {
-              return 'vendor-svgcanvas';
-            }
-            if (id.includes('jspdf')) {
+            if (
+              id.includes('jspdf') ||
+              id.includes('canvg') ||
+              id.includes('stackblur') ||
+              id.includes('core-js') ||
+              id.includes('svg-pathdata')
+            ) {
               return 'vendor-pdf';
-            }
-            if (id.includes('@supabase')) {
-              return 'vendor-social';
             }
             if (id.includes('dexie')) {
               return 'vendor-storage';
             }
             if (id.includes('lucide-react')) {
               return 'vendor-icons';
-            }
-            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
-              return 'vendor-react';
             }
           }
           if (id.includes('/src/data/')) {
