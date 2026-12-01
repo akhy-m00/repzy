@@ -191,10 +191,14 @@ function triggerNativeBrowserNotification(
   }
 }
 
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
+const SUPABASE_URL = (
+  (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
+  'https://jwaksjgkauxzopzreoer.supabase.co'
+).trim();
 const SUPABASE_ANON_KEY = (
-  import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
-)?.trim();
+  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ||
+  'sb_publishable_lNIX3wg5xbAlJxqtFXeY7Q_7uPj02KT'
+).trim();
 
 let cachedClient: SupabaseClient | null = null;
 
