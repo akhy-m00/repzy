@@ -712,3 +712,207 @@ export function analyzeWeeklyReport(
   };
 }
 
+// ============================================================================
+// SCORE DE PERFORMANCE HEBDOMADAIRE (/100) & RÉPARTITION MUSCULAIRE
+// ============================================================================
+
+export interface WeeklyMuscleBadge {
+  label: string;
+  count: number;
+  unit: 'ex.' | 'km';
+}
+
+export interface WeeklyPerformanceScore {
+  score: number; // 0 à 100 (strictement 0 si aucune activité dans la semaine)
+  regularityPoints: number; // /40
+  volumeIntensityPoints: number; // /35
+  muscleBalancePoints: number; // /25
+  appreciation:
+    | 'Début de semaine'
+    | 'À relancer'
+    | 'Solide'
+    | 'Performance Élite';
+  totalSessions: number;
+  targetSessions: number;
+  muscleBreakdown: WeeklyMuscleBadge[];
+  zonesWorked: {
+    upper: boolean;
+    lower: boolean;
+    coreOrCardio: boolean;
+  };
+}
+
+function classifyMuscleZone(
+  groupeMusculaire: string,
+  zoneCorps?: 'haut' | 'bas'
+): 'upper' | 'lower' | 'core' {
+  const lower = groupeMusculaire
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (
+    lower.includes('abdo') ||
+    lower.includes('gainage') ||
+    lower.includes('core') ||
+    lower.includes('oblique')
+  ) {
+    return 'core';
+  }
+  if (
+    zoneCorps === 'bas' ||
+    lower.includes('quad') ||
+    lower.includes('ischio') ||
+    lower.includes('fessier') ||
+    lower.includes('mollet') ||
+    lower.includes('jambe')
+  ) {
+    return 'lower';
+  }
+  return 'upper';
+}
+
+/**
+ * Calcule le Score Hebdomadaire objectif sur 100 points (Lundi -> Dimanche) :
+ *  1. Régularité (40 pts) : séances réalisées vs objectif hebdomadaire
+ *  2. Volume & Intensité (35 pts) : séries validées, discipline Annoncé/Réalisé et tonnage/km
+ *  3. Équilibre Musculaire (25 pts) : diversité des groupes & zones sollicités (Haut + Bas + Abdos/Cardio)
+ * Retourne strictement 0 / 100 si aucune séance n'est enregistrée sur la semaine.
+ */
+export function calculateWeeklyScore(params: {
+  weekStartISO: string;
+  workouts: SeanceEnregistree[];
+  cardioSessions: CardioSessionRecord[];
+  plannedSessions?: SeancePlanifiee[];
+  weeklyTargetSessions?: number;
+}): WeeklyPerformanceScore {
+  const weekStartISO = getMondayISO(params.weekStartISO);
+  const weekEndISO = addDaysISO(weekStartISO, 6);
+
+  const weekWorkouts = params.workouts.filter(
+    (w) => w.dateISO >= weekStartISO && w.dateISO <= weekEndISO
+  );
+  const weekCardio = params.cardioSessions.filter(
+    (c) => c.dateISO >= weekStartISO && c.dateISO <= weekEndISO
+  );
+  const weekPlannedCount = (params.plannedSessions ?? []).filter(
+    (s) =>
+      s.dateISO >= weekStartISO &&
+      s.dateISO <= weekEndISO &&
+      s.status !== 'repos' &&
+      s.status !== 'reportee'
+  ).length;
+
+  const targetSessions = Math.max(
+    1,
+    params.weeklyTargetSessions ?? Math.max(3, weekPlannedCount)
+  );
+  const totalSessions = weekWorkouts.length + weekCardio.length;
+
+  if (totalSessions === 0) {
+    return {
+      score: 0,
+      regularityPoints: 0,
+      volumeIntensityPoints: 0,
+      muscleBalancePoints: 0,
+      appreciation: 'Début de semaine',
+      totalSessions: 0,
+      targetSessions,
+      muscleBreakdown: [],
+      zonesWorked: { upper: false, lower: false, coreOrCardio: false },
+    };
+  }
+
+  // 1. Régularité (40 pts)
+  const regularityPoints = Math.min(
+    40,
+    Math.round((totalSessions / targetSessions) * 40)
+  );
+
+  // 2. Volume & Intensité (35 pts)
+  const allSeries = weekWorkouts.flatMap((w) =>
+    w.exercices.flatMap((ex) => ex.series)
+  );
+  const validatedSeries = allSeries.filter((s) => s.validee);
+  const disc = calculatePlannedVsCompleted(validatedSeries);
+  const totalCardioKm =
+    Math.round(weekCardio.reduce((s, c) => s + c.distanceKm, 0) * 100) / 100;
+
+  // Jusqu'à 20 pts pour le volume de séries (ou km cardio), + 15 pts pour la discipline
+  const effortUnits = validatedSeries.length + totalCardioKm * 2;
+  const effortPts = Math.min(20, Math.round((effortUnits / 24) * 20));
+  const disciplineRatio =
+    disc.plannedRepsTotal > 0
+      ? Math.min(1, disc.disciplineRatePct / 100)
+      : weekCardio.length > 0
+        ? 1
+        : 0.7;
+  const disciplinePts = Math.round(disciplineRatio * 15);
+  const volumeIntensityPoints = Math.min(35, effortPts + disciplinePts);
+
+  // 3. Équilibre Musculaire (25 pts) + répartition badges
+  const muscleCounts = new Map<string, number>();
+  let upper = false;
+  let lower = false;
+  let coreOrCardio = weekCardio.length > 0;
+
+  for (const w of weekWorkouts) {
+    for (const ex of w.exercices) {
+      const label = ex.groupeMusculaire?.trim() || 'Musculation';
+      muscleCounts.set(label, (muscleCounts.get(label) ?? 0) + 1);
+      const z = classifyMuscleZone(label, ex.zoneCorps);
+      if (z === 'upper') upper = true;
+      if (z === 'lower') lower = true;
+      if (z === 'core') coreOrCardio = true;
+    }
+  }
+
+  const distinctGroupsCount = muscleCounts.size + (weekCardio.length > 0 ? 1 : 0);
+  const zonesCount = Number(upper) + Number(lower) + Number(coreOrCardio);
+  // 15 pts selon le nombre de zones (Haut / Bas / Abdos-Cardio) + 10 pts selon diversité des groupes (jusqu'à 4 groupes)
+  const zonePts = Math.round((zonesCount / 3) * 15);
+  const diversityPts = Math.min(10, Math.round((distinctGroupsCount / 4) * 10));
+  const muscleBalancePoints = Math.min(25, zonePts + diversityPts);
+
+  const score = Math.min(
+    100,
+    regularityPoints + volumeIntensityPoints + muscleBalancePoints
+  );
+
+  let appreciation: WeeklyPerformanceScore['appreciation'];
+  if (score >= 80) {
+    appreciation = 'Performance Élite';
+  } else if (score >= 55) {
+    appreciation = 'Solide';
+  } else if (score >= 25) {
+    appreciation = 'À relancer';
+  } else {
+    appreciation = 'Début de semaine';
+  }
+
+  const muscleBreakdown: WeeklyMuscleBadge[] = Array.from(
+    muscleCounts.entries()
+  )
+    .sort((a, b) => b[1] - a[1])
+    .map(([label, count]) => ({ label, count, unit: 'ex.' as const }));
+
+  if (totalCardioKm > 0) {
+    muscleBreakdown.push({
+      label: 'Cardio',
+      count: totalCardioKm,
+      unit: 'km',
+    });
+  }
+
+  return {
+    score,
+    regularityPoints,
+    volumeIntensityPoints,
+    muscleBalancePoints,
+    appreciation,
+    totalSessions,
+    targetSessions,
+    muscleBreakdown,
+    zonesWorked: { upper, lower, coreOrCardio },
+  };
+}
+

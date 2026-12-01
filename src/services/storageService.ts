@@ -1,9 +1,7 @@
 /**
- * REPZY — Couche de Stockage Local-First (IndexedDB via Dexie.js)
- * ---------------------------------------------------------------
+ * REPZY — Couche de Stockage Local-First
+ * --------------------------------------
  * Zéro configuration requise : fonctionne 100 % hors ligne dès le premier lancement.
- * Architecture découpée pour brancher facilement une synchronisation cloud optionnelle
- * (ex: Supabase) via l'interface `CloudSyncAdapter` sans modifier l'UI.
  */
 
 import Dexie, { type EntityTable } from 'dexie';
@@ -59,6 +57,7 @@ export interface SeanceEnregistree {
   totalBodyweightReps?: number;
   disciplineRatePct?: number;
   plannedSessionId?: number;
+  musclesWorked?: string[];
   exercices: ExerciceSeanceRecord[];
 }
 
@@ -121,6 +120,17 @@ export interface CardioSessionRecord {
   isManualMode: boolean;
 }
 
+export interface OfflineActivityPhotoRecord {
+  id?: number;
+  dateISO: string; // YYYY-MM-DD
+  createdAtISO: string;
+  activityType: 'workout' | 'cardio' | 'note' | 'file';
+  title: string;
+  summary: string;
+  note?: string;
+  imageDataUrl: string;
+}
+
 export interface RepzyBackupSnapshot {
   app: 'REPZY';
   schemaVersion: number;
@@ -132,15 +142,7 @@ export interface RepzyBackupSnapshot {
   measurements?: MensurationRecord[];
   progressPhotos?: PhotoProgressionRecord[];
   cardioSessions?: CardioSessionRecord[];
-}
-
-/**
- * Interface d'extension pour une synchronisation cloud optionnelle (ex. Supabase).
- */
-export interface CloudSyncAdapter {
-  readonly providerName: string;
-  pushSnapshot(snapshot: RepzyBackupSnapshot): Promise<void>;
-  pullSnapshot(): Promise<RepzyBackupSnapshot | null>;
+  offlineActivityPhotos?: OfflineActivityPhotoRecord[];
 }
 
 class RepzyDatabase extends Dexie {
@@ -151,6 +153,7 @@ class RepzyDatabase extends Dexie {
   measurements!: EntityTable<MensurationRecord, 'id'>;
   progressPhotos!: EntityTable<PhotoProgressionRecord, 'id'>;
   cardioSessions!: EntityTable<CardioSessionRecord, 'id'>;
+  offlineActivityPhotos!: EntityTable<OfflineActivityPhotoRecord, 'id'>;
 
   constructor() {
     super('RepzyLocalDB');
@@ -181,6 +184,16 @@ class RepzyDatabase extends Dexie {
       measurements: '++id, dateISO',
       progressPhotos: '++id, dateISO',
       cardioSessions: '++id, dateISO, activity',
+    });
+    this.version(5).stores({
+      profile: 'id',
+      weighIns: '++id, dateISO',
+      workouts: '++id, dateISO, programmeId',
+      plannedSessions: '++id, dateISO, status',
+      measurements: '++id, dateISO',
+      progressPhotos: '++id, dateISO',
+      cardioSessions: '++id, dateISO, activity',
+      offlineActivityPhotos: '++id, dateISO, activityType',
     });
   }
 }
@@ -221,16 +234,6 @@ export function hasPersonalizedName(profile: ProfilUtilisateur | null): boolean 
 }
 
 class StorageService {
-  private syncAdapter: CloudSyncAdapter | null = null;
-
-  attachSyncAdapter(adapter: CloudSyncAdapter | null): void {
-    this.syncAdapter = adapter;
-  }
-
-  getSyncProviderName(): string | null {
-    return this.syncAdapter?.providerName ?? null;
-  }
-
   async getProfile(): Promise<ProfilUtilisateur | null> {
     const record = await db.profile.get(1);
     if (!record) return null;
@@ -471,6 +474,7 @@ class StorageService {
       measurements,
       progressPhotos,
       cardioSessions,
+      offlineActivityPhotos,
     ] = await Promise.all([
       this.getProfile(),
       this.getWeighIns(),
@@ -479,11 +483,12 @@ class StorageService {
       this.getMeasurements(),
       this.getProgressPhotos(),
       this.getCardioSessions(),
+      this.getOfflineActivityPhotos(),
     ]);
 
     return {
       app: 'REPZY',
-      schemaVersion: 4,
+      schemaVersion: 5,
       exportedAtISO: new Date().toISOString(),
       profile,
       weighIns,
@@ -492,6 +497,7 @@ class StorageService {
       measurements,
       progressPhotos,
       cardioSessions,
+      offlineActivityPhotos,
     };
   }
 
@@ -505,7 +511,9 @@ class StorageService {
     try {
       parsed = JSON.parse(rawJson);
     } catch {
-      throw new Error('Fichier JSON invalide : impossible de lire le contenu.');
+      throw new Error(
+        'Fichier de sauvegarde invalide : impossible de lire le contenu.'
+      );
     }
 
     if (
@@ -533,6 +541,9 @@ class StorageService {
     const cardioSessions = Array.isArray(snapshot.cardioSessions)
       ? snapshot.cardioSessions
       : [];
+    const offlineActivityPhotos = Array.isArray(snapshot.offlineActivityPhotos)
+      ? snapshot.offlineActivityPhotos
+      : [];
 
     await db.transaction(
       'rw',
@@ -544,6 +555,7 @@ class StorageService {
         db.measurements,
         db.progressPhotos,
         db.cardioSessions,
+        db.offlineActivityPhotos,
       ],
       async () => {
         await db.profile.clear();
@@ -553,6 +565,7 @@ class StorageService {
         await db.measurements.clear();
         await db.progressPhotos.clear();
         await db.cardioSessions.clear();
+        await db.offlineActivityPhotos.clear();
 
         if (snapshot.profile) {
           await db.profile.put({ ...snapshot.profile, id: 1 });
@@ -589,20 +602,32 @@ class StorageService {
           const cleanC = cardioSessions.map(({ id: _id, ...rest }) => rest);
           await db.cardioSessions.bulkAdd(cleanC);
         }
+
+        if (offlineActivityPhotos.length > 0) {
+          const cleanO = offlineActivityPhotos.map(
+            ({ id: _id, ...rest }) => rest
+          );
+          await db.offlineActivityPhotos.bulkAdd(cleanO);
+        }
       }
     );
 
     return this.exportSnapshot();
   }
 
-  async syncToCloud(): Promise<void> {
-    if (!this.syncAdapter) {
-      throw new Error(
-        'Aucun adaptateur cloud connecté. Ajoutez un adaptateur Supabase via storageService.attachSyncAdapter().'
-      );
-    }
-    const snapshot = await this.exportSnapshot();
-    await this.syncAdapter.pushSnapshot(snapshot);
+  async getOfflineActivityPhotos(): Promise<OfflineActivityPhotoRecord[]> {
+    return db.offlineActivityPhotos.orderBy('dateISO').reverse().toArray();
+  }
+
+  async saveOfflineActivityPhoto(
+    photo: Omit<OfflineActivityPhotoRecord, 'id'>
+  ): Promise<number> {
+    const id = await db.offlineActivityPhotos.add(photo);
+    return Number(id);
+  }
+
+  async deleteOfflineActivityPhoto(id: number): Promise<void> {
+    await db.offlineActivityPhotos.delete(id);
   }
 
   async clearAllData(): Promise<void> {
@@ -616,6 +641,7 @@ class StorageService {
         db.measurements,
         db.progressPhotos,
         db.cardioSessions,
+        db.offlineActivityPhotos,
       ],
       async () => {
         await db.profile.clear();
@@ -625,6 +651,7 @@ class StorageService {
         await db.measurements.clear();
         await db.progressPhotos.clear();
         await db.cardioSessions.clear();
+        await db.offlineActivityPhotos.clear();
       }
     );
   }

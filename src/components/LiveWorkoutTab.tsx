@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Award,
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,7 +13,9 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Share2,
   Timer,
+  Trash2,
   TrendingUp,
   Volume2,
   VolumeX,
@@ -41,6 +44,11 @@ import {
 import { PlateCalculator } from './PlateCalculator';
 import { ExerciseLabel } from './ExerciseLabel';
 import { TermHint } from './TermHint';
+import {
+  FreeActivitiesSection,
+  type FreeLoggedExercisePayload,
+} from './FreeActivitiesSection';
+import type { ShareDraftPayload } from './PartnersView';
 
 interface LiveWorkoutTabProps {
   profile: ProfilUtilisateur;
@@ -49,6 +57,7 @@ interface LiveWorkoutTabProps {
   onClearActivePlannedSession?: () => void;
   onClearActiveProgramDay?: () => void;
   onWorkoutSaved: () => Promise<void>;
+  onShareWorkoutWithFriends?: (draft: ShareDraftPayload) => void;
 }
 
 interface ExerciceLiveState {
@@ -149,6 +158,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   onClearActivePlannedSession,
   onClearActiveProgramDay,
   onWorkoutSaved,
+  onShareWorkoutWithFriends,
 }) => {
   const trainingRec = useMemo(
     () => getTrainingRecommendations(profile.morphologie),
@@ -166,6 +176,15 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   });
 
   const [exercices, setExercices] = useState<ExerciceLiveState[]>([]);
+  // Mode d'entraînement : "Toutes les activités (Libre)" ou "Mon Programme"
+  const [sessionSourceMode, setSessionSourceMode] = useState<'free' | 'program'>(
+    () => (activePlannedSession || activeProgramDay ? 'program' : 'free')
+  );
+  // Exercices multi-muscles enregistrés aujourd'hui en mode Libre
+  const [loggedFreeExercises, setLoggedFreeExercises] = useState<
+    FreeLoggedExercisePayload[]
+  >([]);
+  const [showLoggedRecap, setShowLoggedRecap] = useState<boolean>(false);
   // Accordéon intelligent : 1 seul exercice déplié à la fois (par défaut le 1er)
   const [openExIndex, setOpenExIndex] = useState<number | null>(0);
   const [showRestPanel, setShowRestPanel] = useState<boolean>(false);
@@ -278,6 +297,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   // Synchronise le démarrage si lancé depuis le Calendrier ou Mon Programme Adapté
   useEffect(() => {
     if (activePlannedSession || activeProgramDay) {
+      setSessionSourceMode('program');
       if (
         activePlannedSession &&
         PROGRAMMES_DEFAUT.some((p) => p.id === activePlannedSession.programmeId)
@@ -569,22 +589,58 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     setShowAddCustom(false);
   };
 
+  const handleRecordFreeExercise = (payload: FreeLoggedExercisePayload) => {
+    if (!sessionActive) {
+      handleStartSession();
+    }
+    setLoggedFreeExercises((prev) => [...prev, payload]);
+    startRestTimer(trainingRec.reposSecondes);
+  };
+
+  const handleRemoveFreeExercise = (idx: number) => {
+    setLoggedFreeExercises((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const allSeries = useMemo(
-    () => exercices.flatMap((ex) => ex.series),
-    [exercices]
+    () => [
+      ...loggedFreeExercises.flatMap((ex) => ex.series),
+      ...exercices.flatMap((ex) => ex.series),
+    ],
+    [loggedFreeExercises, exercices]
   );
   const completedSeriesCount = useMemo(
     () => allSeries.filter((s) => s.validee).length,
     [allSeries]
   );
-  const liveDiscipline = useMemo(
-    () => calculatePlannedVsCompleted(allSeries.filter((s) => s.validee)),
-    [allSeries]
+  const loggedExercisesCount = useMemo(() => {
+    const programDoneExCount = exercices.filter((ex) =>
+      ex.series.some((s) => s.validee)
+    ).length;
+    return loggedFreeExercises.length + programDoneExCount;
+  }, [loggedFreeExercises, exercices]);
+
+  const workedMusclesToday = useMemo(() => {
+    const set = new Set<string>();
+    for (const ex of loggedFreeExercises) {
+      set.add(ex.groupeMusculaire);
+    }
+    for (const ex of exercices) {
+      if (ex.series.some((s) => s.validee)) {
+        set.add(ex.groupeMusculaire);
+      }
+    }
+    return set;
+  }, [loggedFreeExercises, exercices]);
+
+  const loggedExerciseIdsToday = useMemo(
+    () => new Set(loggedFreeExercises.map((ex) => ex.exerciceId)),
+    [loggedFreeExercises]
   );
 
   const volumeTotalKg = useMemo(() => {
+    const allEx = [...loggedFreeExercises, ...exercices];
     return Math.round(
-      exercices.reduce(
+      allEx.reduce(
         (sum, ex) =>
           sum +
           ex.series.reduce(
@@ -595,10 +651,11 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
         0
       )
     );
-  }, [exercices]);
+  }, [loggedFreeExercises, exercices]);
 
   const totalBodyweightReps = useMemo(() => {
-    return exercices.reduce(
+    const allEx = [...loggedFreeExercises, ...exercices];
+    return allEx.reduce(
       (sum, ex) =>
         sum +
         ex.series.reduce(
@@ -608,7 +665,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
         ),
       0
     );
-  }, [exercices]);
+  }, [loggedFreeExercises, exercices]);
 
   const handleFinishSession = async () => {
     const prog =
@@ -622,7 +679,19 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       prev1RM: number;
     }> = [];
 
-    const records: ExerciceSeanceRecord[] = exercices.map((ex) => {
+    const programValidatedExercises = exercices.filter((ex) =>
+      ex.series.some((s) => s.validee)
+    );
+    const combinedSource: Array<{
+      exerciceId: string;
+      nom: string;
+      groupeMusculaire: string;
+      zoneCorps: ZoneCorps;
+      seriesPrevues: number;
+      series: SerieDeclaree[];
+    }> = [...loggedFreeExercises, ...programValidatedExercises];
+
+    const records: ExerciceSeanceRecord[] = combinedSource.map((ex) => {
       const validSeries = ex.series.filter((s) => s.validee);
       const chargeRef =
         validSeries.length > 0
@@ -663,6 +732,10 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       };
     });
 
+    const musclesWorked = Array.from(
+      new Set(records.map((r) => r.groupeMusculaire).filter(Boolean))
+    );
+
     const endedAtDate = new Date();
     const endedAtISO = endedAtDate.toISOString();
     const actualStartMs = startedAtMs ?? endedAtDate.getTime() - 60_000;
@@ -673,7 +746,18 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     );
     const dureeMinutes = Math.max(1, Math.round(durationSeconds / 60));
 
-    const overallDiscipline = calculatePlannedVsCompleted(allSeries);
+    const overallDiscipline = calculatePlannedVsCompleted(
+      records.flatMap((r) => r.series)
+    );
+
+    const isFreeSession = loggedFreeExercises.length > 0 && !activeProgramDay;
+    const resolvedProgrammeNom = isFreeSession
+      ? musclesWorked.length > 0
+        ? `Séance Libre · ${musclesWorked.slice(0, 3).join(' + ')}`
+        : 'Séance Libre'
+      : activeProgramDay?.titre ??
+        activePlannedSession?.programmeNom ??
+        prog.nom;
 
     const payload: Omit<SeanceEnregistree, 'id'> = {
       dateISO: endedAtISO.slice(0, 10),
@@ -682,18 +766,17 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       endedAt: endedAtISO,
       durationSeconds,
       dureeMinutes,
-      programmeId:
-        activeProgramDay?.seanceId ??
-        activePlannedSession?.programmeId ??
-        prog.id,
-      programmeNom:
-        activeProgramDay?.titre ??
-        activePlannedSession?.programmeNom ??
-        prog.nom,
+      programmeId: isFreeSession
+        ? 'seance-libre'
+        : activeProgramDay?.seanceId ??
+          activePlannedSession?.programmeId ??
+          prog.id,
+      programmeNom: resolvedProgrammeNom,
       volumeTotalKg,
       totalBodyweightReps,
       disciplineRatePct: overallDiscipline.disciplineRatePct,
       plannedSessionId: activePlannedSession?.id,
+      musclesWorked,
       exercices: records,
     };
 
@@ -705,6 +788,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     setStartedAtMs(null);
     setStartedAtISO(null);
     setElapsedSeconds(0);
+    setLoggedFreeExercises([]);
+    setShowLoggedRecap(false);
     onClearActivePlannedSession?.();
     onClearActiveProgramDay?.();
 
@@ -760,109 +845,64 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       )}
 
       {/* ====================================================================
-       * SÉLECTEUR DE SÉANCE DU PROGRAMME (EN HAUT, SIMPLE ET COMPACT)
-       * ==================================================================== */}
-      {activeProgramDay ? (
-        <div className="p-3 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 flex items-center justify-between gap-2 text-xs">
-          <div className="min-w-0">
-            <span className="font-extrabold text-[var(--accent)] block truncate">
-              {activeProgramDay.titre}
-            </span>
-            <p className="text-[11px] text-[var(--text-secondary)] truncate">
-              {activeProgramDay.focus}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onClearActiveProgramDay?.()}
-            className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] text-[11px] font-bold shrink-0 cursor-pointer"
-          >
-            Changer
-          </button>
-        </div>
-      ) : (
-        <div className="flex justify-start overflow-x-auto gap-2 pb-0.5">
-          {PROGRAMMES_DEFAUT.map((prog) => {
-            const active = prog.id === selectedProgrammeId;
-            return (
-              <button
-                key={prog.id}
-                type="button"
-                onClick={() => {
-                  setSelectedProgrammeId(prog.id);
-                  setOpenExIndex(0);
-                }}
-                className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                  active
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
-                }`}
-              >
-                {prog.nom}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* ====================================================================
-       * EN-TÊTE DE SÉANCE COMPACT (DÉFILEMENT 100 % NATUREL, ZÉRO STICKY)
+       * BANDEAU SUPÉRIEUR DE SÉANCE (CHRONO, RÉCAP DU JOUR & TERMINER)
        * ==================================================================== */}
       <section
         className={`repzy-card p-3.5 space-y-3 transition ${
           sessionActive ? 'border-[var(--accent)]/60' : ''
         }`}
       >
-        {!sessionActive ? (
-          <div className="flex items-center justify-between gap-2.5">
-            <button
-              type="button"
-              onClick={handleStartSession}
-              className="repzy-btn-primary flex-1 min-h-11 px-4 text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-current shrink-0" />
-              Commencer la séance
-            </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 tabular-nums">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  sessionActive
+                    ? 'bg-[var(--accent)] repzy-pulse-glow'
+                    : 'bg-[var(--text-muted)]'
+                }`}
+              />
+              <span className="text-lg sm:text-xl font-black tracking-tight">
+                {formatStopwatchHHMMSS(elapsedSeconds)}
+              </span>
+              {sessionActive && (
+                <span className="text-[11px] font-bold text-[var(--accent)]">
+                  En cours
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-[var(--text-secondary)] tabular-nums truncate mt-0.5">
+              <strong className="text-[var(--text-primary)]">
+                {loggedExercisesCount} exercice
+                {loggedExercisesCount > 1 ? 's' : ''} enregistré
+                {loggedExercisesCount > 1 ? 's' : ''}
+              </strong>{' '}
+              • {completedSeriesCount} série{completedSeriesCount > 1 ? 's' : ''}{' '}
+              • {volumeTotalKg.toLocaleString('fr-FR')} kg
+            </p>
+          </div>
 
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setShowRestPanel((v) => !v)}
-              className="repzy-btn-secondary min-h-11 px-3 text-xs inline-flex items-center gap-1.5 tabular-nums shrink-0 cursor-pointer"
+              aria-label="Minuteur de repos"
+              className="repzy-btn-secondary min-h-10 px-2.5 text-xs inline-flex items-center gap-1 tabular-nums cursor-pointer"
             >
-              <Timer className="w-4 h-4 text-[var(--accent)]" />
+              <Timer className="w-3.5 h-3.5 text-[var(--accent)]" />
               {formatRestCompact(restSecondsLeft)}
             </button>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 tabular-nums">
-                <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse shrink-0" />
-                <span className="text-lg sm:text-xl font-black tracking-tight">
-                  {formatStopwatchHHMMSS(elapsedSeconds)}
-                </span>
-                <span className="text-xs font-bold text-[var(--accent)]">
-                  {completedSeriesCount}/{allSeries.length} séries
-                </span>
-              </div>
-              <p className="text-[11px] text-[var(--text-secondary)] tabular-nums truncate">
-                Volume : {volumeTotalKg.toLocaleString('fr-FR')} kg
-                {completedSeriesCount > 0
-                  ? ` · Discipline ${liveDiscipline.disciplineRatePct}%`
-                  : ''}
-              </p>
-            </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            {!sessionActive ? (
               <button
                 type="button"
-                onClick={() => setShowRestPanel((v) => !v)}
-                aria-label="Minuteur de repos"
-                className="repzy-btn-secondary min-h-10 px-2.5 text-xs inline-flex items-center gap-1 tabular-nums cursor-pointer"
+                onClick={handleStartSession}
+                className="repzy-btn-primary min-h-10 px-3.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <Timer className="w-3.5 h-3.5 text-[var(--accent)]" />
-                {formatRestCompact(restSecondsLeft)}
+                <Play className="w-3.5 h-3.5 fill-current" />
+                Démarrer la séance
               </button>
+            ) : (
               <button
                 type="button"
                 onClick={handleFinishSession}
@@ -870,9 +910,58 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                 className="repzy-btn-primary min-h-10 px-3.5 text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Flag className="w-3.5 h-3.5" />
-                Fini
+                Terminer
               </button>
-            </div>
+            )}
+          </div>
+        </div>
+
+        {/* Récapitulatif dépliable des exercices déjà validés aujourd'hui */}
+        {loggedFreeExercises.length > 0 && (
+          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+            <button
+              type="button"
+              onClick={() => setShowLoggedRecap((v) => !v)}
+              className="w-full flex items-center justify-between text-xs font-bold text-[var(--accent)] cursor-pointer"
+            >
+              <span>
+                Voir les {loggedFreeExercises.length} exercice
+                {loggedFreeExercises.length > 1 ? 's' : ''} validé
+                {loggedFreeExercises.length > 1 ? 's' : ''} aujourd’hui (
+                {Array.from(workedMusclesToday).join(' + ')})
+              </span>
+              {showLoggedRecap ? (
+                <ChevronUp className="w-4 h-4 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 shrink-0" />
+              )}
+            </button>
+
+            {showLoggedRecap && (
+              <div className="space-y-1.5">
+                {loggedFreeExercises.map((item, idx) => (
+                  <div
+                    key={`${item.exerciceId}-${idx}`}
+                    className="px-2.5 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs tabular-nums"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold truncate">{item.nom}</p>
+                      <p className="text-[10px] text-[var(--text-secondary)]">
+                        {item.groupeMusculaire} · {item.series.length} séries
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFreeExercise(idx)}
+                      aria-label={`Retirer ${item.nom}`}
+                      className="text-[var(--text-muted)] hover:text-[var(--danger)] p-1 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -962,8 +1051,97 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       </section>
 
       {/* ====================================================================
-       * VUE PROGRAMME STRUCTURÉE & ACCORDÉON INTELLIGENT (1 EXERCICE OUVERT)
+       * SÉLECTEUR DE MODE SIMPLE : TOUTES LES ACTIVITÉS (LIBRE) | MON PROGRAMME
        * ==================================================================== */}
+      <div
+        role="tablist"
+        aria-label="Mode d'entraînement musculation"
+        className="grid grid-cols-2 p-1 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)]"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sessionSourceMode === 'free'}
+          onClick={() => setSessionSourceMode('free')}
+          className={`min-h-10 px-2 rounded-xl text-xs font-extrabold transition cursor-pointer truncate ${
+            sessionSourceMode === 'free'
+              ? 'bg-[var(--bg-card)] text-[var(--accent)] border border-[var(--border-subtle)] shadow-sm'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          Toutes les activités (Libre)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sessionSourceMode === 'program'}
+          onClick={() => setSessionSourceMode('program')}
+          className={`min-h-10 px-2 rounded-xl text-xs font-extrabold transition cursor-pointer truncate ${
+            sessionSourceMode === 'program'
+              ? 'bg-[var(--bg-card)] text-[var(--accent)] border border-[var(--border-subtle)] shadow-sm'
+              : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          Mon Programme
+        </button>
+      </div>
+
+      {sessionSourceMode === 'free' ? (
+        <FreeActivitiesSection
+          morphologie={profile.morphologie}
+          workedMusclesToday={workedMusclesToday}
+          loggedExerciseIdsToday={loggedExerciseIdsToday}
+          onRecordExercise={handleRecordFreeExercise}
+        />
+      ) : (
+        <>
+          {/* Sélecteur de programme pré-généré */}
+          {activeProgramDay ? (
+            <div className="p-3 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <span className="font-extrabold text-[var(--accent)] block truncate">
+                  {activeProgramDay.titre}
+                </span>
+                <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                  {activeProgramDay.focus}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onClearActiveProgramDay?.()}
+                className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] text-[11px] font-bold shrink-0 cursor-pointer"
+              >
+                Changer
+              </button>
+            </div>
+          ) : (
+            <div className="flex justify-start overflow-x-auto gap-2 pb-0.5">
+              {PROGRAMMES_DEFAUT.map((prog) => {
+                const active = prog.id === selectedProgrammeId;
+                return (
+                  <button
+                    key={prog.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedProgrammeId(prog.id);
+                      setOpenExIndex(0);
+                    }}
+                    className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {prog.nom}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* ====================================================================
+           * VUE PROGRAMME STRUCTURÉE & ACCORDÉON INTELLIGENT (1 EXERCICE OUVERT)
+           * ==================================================================== */}
       <div className="space-y-2.5">
         {exercices.map((ex, exIdx) => {
           const validSeries = ex.series.filter((s) => s.validee);
@@ -995,7 +1173,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
           return (
             <article
               key={`${ex.exerciceId}-${exIdx}`}
-              className={`rounded-2xl bg-[var(--bg-elevated)] border transition overflow-hidden ${
+              className={`rounded-2xl bg-[var(--bg-elevated)] border transition overflow-hidden animate-repzy-enter stagger-${Math.min(5, exIdx + 1)} ${
                 isOpen
                   ? 'border-[var(--accent)]/60'
                   : isAllDone
@@ -1224,14 +1402,14 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                             </button>
                           </div>
 
-                          {/* Bouton vert ✓ */}
+                          {/* Bouton vert ✓ avec micro-célébration onde circulaire + rebond */}
                           <button
                             type="button"
                             onClick={() => toggleValidateSerie(exIdx, sIdx)}
                             aria-label={`Valider série ${sIdx + 1}`}
-                            className={`w-10 h-9 rounded-lg flex items-center justify-center shrink-0 transition cursor-pointer ${
+                            className={`w-10 h-9 rounded-lg flex items-center justify-center shrink-0 repzy-press cursor-pointer ${
                               serie.validee
-                                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] repzy-set-checked'
                                 : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)]'
                             }`}
                           >
@@ -1353,8 +1531,10 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
           (ex. Pompes 0 kg, Dips…)
         </button>
       )}
+        </>
+      )}
 
-      {/* Bouton Fini en bas d'écran */}
+      {/* Bouton Terminer & Enregistrer la journée en bas d'écran */}
       <button
         type="button"
         onClick={handleFinishSession}
@@ -1362,7 +1542,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
         className="repzy-btn-primary w-full py-4 text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
       >
         <Flag className="w-4 h-4" />
-        Fini — Terminer & Voir le Bilan ({completedSeriesCount} série
+        Terminer &amp; Enregistrer la journée ({loggedExercisesCount} exo
+        {loggedExercisesCount > 1 ? 's' : ''} • {completedSeriesCount} série
         {completedSeriesCount > 1 ? 's' : ''})
       </button>
 
@@ -1395,7 +1576,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
             >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
+                <span className="repzy-celebrate-badge px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
                   {profile.nom?.trim() && profile.nom.trim() !== 'Athlète REPZY'
                     ? `Bravo ${profile.nom.trim()} · Séance Terminée`
                     : 'Séance Terminée'}
@@ -1510,13 +1691,80 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSummaryModal(null)}
-              className="repzy-btn-primary w-full py-3 text-sm cursor-pointer"
-            >
-              Fermer le bilan
-            </button>
+            <div className="space-y-2">
+              {onShareWorkoutWithFriends && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const w = summaryModal.workout;
+                      const setsCount = w.exercices.reduce(
+                        (acc, ex) =>
+                          acc + ex.series.filter((s) => s.validee).length,
+                        0
+                      );
+                      setSummaryModal(null);
+                      onShareWorkoutWithFriends({
+                        postType: 'workout',
+                        title: w.programmeNom,
+                        summary: `${w.exercices.length} exos · ${setsCount} séries · ${w.volumeTotalKg.toLocaleString('fr-FR')} kg · ${w.dureeMinutes} min`,
+                        dateISO: w.dateISO,
+                        openPhotoStudio: true,
+                        metrics: {
+                          volumeKg: w.volumeTotalKg,
+                          setsCount,
+                          exercisesCount: w.exercices.length,
+                          durationLabel: `${w.dureeMinutes} min`,
+                          musclesWorked: w.musclesWorked,
+                        },
+                      });
+                    }}
+                    className="w-full py-3.5 rounded-xl bg-[#4EE388] text-black font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4" />
+                    Photo Finish avec mes stats
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const w = summaryModal.workout;
+                      const setsCount = w.exercices.reduce(
+                        (acc, ex) =>
+                          acc + ex.series.filter((s) => s.validee).length,
+                        0
+                      );
+                      setSummaryModal(null);
+                      onShareWorkoutWithFriends({
+                        postType: 'workout',
+                        title: w.programmeNom,
+                        summary: `${w.exercices.length} exos · ${setsCount} séries · ${w.volumeTotalKg.toLocaleString('fr-FR')} kg · ${w.dureeMinutes} min`,
+                        dateISO: w.dateISO,
+                        metrics: {
+                          volumeKg: w.volumeTotalKg,
+                          setsCount,
+                          exercisesCount: w.exercices.length,
+                          durationLabel: `${w.dureeMinutes} min`,
+                          musclesWorked: w.musclesWorked,
+                        },
+                      });
+                    }}
+                    className="repzy-btn-secondary w-full py-3 text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4 text-[var(--accent)]" />
+                    Partager avec mes potes
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setSummaryModal(null)}
+                className="repzy-btn-secondary w-full py-3 text-sm cursor-pointer"
+              >
+                Fermer le bilan
+              </button>
+            </div>
           </div>
         </div>,
         document.body

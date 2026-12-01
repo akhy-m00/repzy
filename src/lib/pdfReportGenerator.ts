@@ -11,9 +11,10 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { ProfilUtilisateur } from './fitnessEngine';
-import type {
-  RapportHebdomadaire,
-  VerdictHebdomadaire,
+import {
+  calculateWeeklyScore,
+  type RapportHebdomadaire,
+  type VerdictHebdomadaire,
 } from './weeklyReportEngine';
 import type { StreaksAndBadgesSummary } from './badgesEngine';
 import type {
@@ -610,10 +611,51 @@ export async function buildWeeklyReportPDFDoc(
   });
 
   // ==========================================================================
-  // 2B. COURBE GRAPHIQUE DE PROGRESSION VECTORIELLE (MÊMES DONNÉES QUE L'APP)
+  // 2B. COURBE GRAPHIQUE DE PROGRESSION VECTORIELLE & SCORE SEMAINE (/100)
   // ==========================================================================
   const primarySeries = pickPrimaryProgressionSeries(workouts, cardioSessions);
-  const chartY = kpiY + kpiH + 5;
+  const weeklyScore = calculateWeeklyScore({
+    weekStartISO: report.weekStartISO,
+    workouts,
+    cardioSessions,
+  });
+
+  const scoreBarY = kpiY + kpiH + 4;
+  const musclesLine =
+    weeklyScore.muscleBreakdown.length > 0
+      ? weeklyScore.muscleBreakdown
+          .slice(0, 6)
+          .map((m) => `${m.label} (${m.count} ${m.unit})`)
+          .join('  •  ')
+      : 'Aucun groupe musculaire enregistré sur cette semaine.';
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(margin, scoreBarY, contentW, 13.5, 2, 2, 'FD');
+  doc.setFillColor(78, 227, 136);
+  doc.roundedRect(margin, scoreBarY, 3, 13.5, 1, 1, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(20, 20, 20);
+  doc.text(
+    sanitizePdfText(
+      `Score de la Semaine : ${weeklyScore.score} / 100 (${weeklyScore.appreciation})  •  Régularité ${weeklyScore.regularityPoints}/40  |  Intensité ${weeklyScore.volumeIntensityPoints}/35  |  Équilibre ${weeklyScore.muscleBalancePoints}/25`
+    ),
+    margin + 6,
+    scoreBarY + 5.5
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    sanitizePdfText(`Groupes travaillés : ${musclesLine}`),
+    margin + 6,
+    scoreBarY + 10.6
+  );
+
+  const chartY = scoreBarY + 17;
   const chartH = drawProgressionChartBlock(
     doc,
     primarySeries,

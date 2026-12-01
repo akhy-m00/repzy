@@ -194,6 +194,7 @@ export const ProgressionChartCard: React.FC<ProgressionChartCardProps> = ({
           )}
 
           <svg
+            key={`${metric}-${series.trend}`}
             viewBox={`0 0 ${geometry.width} ${geometry.height}`}
             className="w-full h-40 overflow-visible"
             role="img"
@@ -231,9 +232,13 @@ export const ProgressionChartCard: React.FC<ProgressionChartCardProps> = ({
             ))}
 
             {/* Remplissage dégradé */}
-            <path d={geometry.areaD} fill={`url(#${gradientId})`} />
+            <path
+              d={geometry.areaD}
+              fill={`url(#${gradientId})`}
+              className="repzy-area-fade"
+            />
 
-            {/* Courbe fluide */}
+            {/* Courbe fluide animée */}
             <path
               d={geometry.lineD}
               fill="none"
@@ -241,6 +246,8 @@ export const ProgressionChartCard: React.FC<ProgressionChartCardProps> = ({
               strokeWidth={2.5}
               strokeLinecap="round"
               strokeLinejoin="round"
+              pathLength={1}
+              className="repzy-svg-draw"
             />
 
             {/* Points cliquables */}

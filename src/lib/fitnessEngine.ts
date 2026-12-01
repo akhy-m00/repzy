@@ -32,6 +32,9 @@ export interface ProfilUtilisateur {
   nomFamille?: string;
   pinCode?: string;
   athleteKey?: string;
+  socialHandle?: string;
+  socialBio?: string;
+  avatarDataUrl?: string;
   sexe: Sexe;
   age: number;
   tailleCm: number;

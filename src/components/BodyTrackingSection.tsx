@@ -388,8 +388,8 @@ export const BodyTrackingSection: React.FC<BodyTrackingSectionProps> = ({
         </div>
 
         <p className="text-xs text-[var(--text-secondary)]">
-          Vos photos sont compressées localement (max 1080px) et restent
-          strictement stockées dans votre téléphone (IndexedDB, zéro cloud).
+          Vos photos sont compressées localement et restent strictement stockées
+          dans votre téléphone (100 % privées, jamais envoyées en ligne).
         </p>
 
         {/* Ajout de photo */}

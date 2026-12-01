@@ -146,17 +146,17 @@ const PILLARS = [
   {
     icon: WifiOff,
     title: 'Mode Avion / Hors-Ligne',
-    desc: 'Service Worker complet et stockage IndexedDB : ton chrono, tes charges et tes stats fonctionnent au sous-sol de la salle sans réseau.',
+    desc: 'Mémoire locale complète : ton chrono, tes charges et tes stats fonctionnent au sous-sol de la salle sans aucun réseau.',
   },
   {
     icon: Lock,
     title: 'Zéro compte obligatoire',
-    desc: 'Tes données restent 100 % sur ton appareil. Exporte ou importe ton historique complet au format JSON en un clic.',
+    desc: 'Tes données restent 100 % privées sur ton téléphone. Exporte ou restaure ton historique complet en un clic.',
   },
   {
     icon: Code2,
-    title: 'Architecture Open-Source',
-    desc: 'Moteur physiologique TypeScript pur testé par Vitest, couche de stockage découplée et prête pour une synchro Supabase optionnelle.',
+    title: 'Architecture Fiable & Ouverte',
+    desc: 'Algorithmes d’entraînement calibrés, stockage privé sur ton appareil et partage social optionnel avec tes potes.',
   },
 ];
 
@@ -340,8 +340,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </button>
                   </div>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Stocké uniquement sur ton appareil (IndexedDB) • Modifiable
-                    à tout moment dans ton Profil.
+                    Stocké uniquement sur ton appareil • Modifiable à tout
+                    moment dans ton Profil.
                   </p>
                 </form>
               </div>

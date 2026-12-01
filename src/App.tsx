@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Calendar,
@@ -10,6 +10,7 @@ import {
   Sun,
   TrendingUp,
   User,
+  Users,
   WifiOff,
 } from 'lucide-react';
 import {
@@ -41,6 +42,89 @@ import { CalendarTab } from './components/CalendarTab';
 import { LiveWorkoutTab } from './components/LiveWorkoutTab';
 import { CardioTab } from './components/CardioTab';
 import { StatsTab } from './components/StatsTab';
+import type {
+  PartnersTab,
+  ShareDraftPayload,
+} from './components/PartnersView';
+
+const PartnersView = lazy(() =>
+  import('./components/PartnersView').then((m) => ({
+    default: m.PartnersView,
+  }))
+);
+
+interface PartnersErrorBoundaryProps {
+  onClose: () => void;
+  children: React.ReactNode;
+}
+
+interface PartnersErrorBoundaryState {
+  hasError: boolean;
+  retryKey: number;
+}
+
+class PartnersErrorBoundary extends React.Component<
+  PartnersErrorBoundaryProps,
+  PartnersErrorBoundaryState
+> {
+  state: PartnersErrorBoundaryState = { hasError: false, retryKey: 0 };
+
+  static getDerivedStateFromError(): Partial<PartnersErrorBoundaryState> {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="fixed inset-0 z-40 bg-[#000000] text-white flex items-center justify-center p-6">
+          <div className="w-full max-w-sm rounded-3xl bg-[#080808] border border-[#4EE388]/50 p-6 text-center space-y-4">
+            <Users className="w-8 h-8 text-[#4EE388] mx-auto" />
+            <div className="space-y-1.5">
+              <h2 className="text-base font-black">
+                Partenaires momentanément indisponible
+              </h2>
+              <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                Un imprévu s’est produit lors de l’ouverture de l’espace
+                Partenaires. Toutes tes données locales restent intactes.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={this.props.onClose}
+                className="flex-1 min-h-11 rounded-xl bg-[#121212] border border-[#1C1C1C] text-xs font-bold text-white cursor-pointer"
+              >
+                Retour
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  this.setState((s) => ({
+                    hasError: false,
+                    retryKey: s.retryKey + 1,
+                  }))
+                }
+                className="flex-1 min-h-11 rounded-xl bg-[#4EE388] text-black text-xs font-black cursor-pointer"
+              >
+                Réessayer
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <React.Fragment key={this.state.retryKey}>
+        {this.props.children}
+      </React.Fragment>
+    );
+  }
+}
+import {
+  OPEN_PARTNERS_PROFILE_FLAG,
+  PwaUpdateBanner,
+} from './components/PwaUpdateBanner';
 import {
   InstallDemoModal,
   type BeforeInstallPromptEvent,
@@ -86,6 +170,11 @@ export default function App() {
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [toast, setToast] = useState<string | null>(null);
+  const [partnersOpen, setPartnersOpen] = useState<boolean>(false);
+  const [partnersInitialTab, setPartnersInitialTab] =
+    useState<PartnersTab>('feed');
+  const [shareDraft, setShareDraft] = useState<ShareDraftPayload | null>(null);
+  const [socialNotifCount, setSocialNotifCount] = useState<number>(0);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const [installModalOpen, setInstallModalOpen] = useState<boolean>(false);
   const [deferredPrompt, setDeferredPrompt] =
@@ -103,6 +192,60 @@ export default function App() {
     (personalizedName && personalizedName.includes(' ')
       ? personalizedName.split(/\s+/).slice(1).join(' ')
       : null);
+
+  useEffect(() => {
+    if (view !== 'app') return;
+    try {
+      if (window.localStorage.getItem(OPEN_PARTNERS_PROFILE_FLAG) === '1') {
+        window.localStorage.removeItem(OPEN_PARTNERS_PROFILE_FLAG);
+        setPartnersInitialTab('profile');
+        setShareDraft(null);
+        setPartnersOpen(true);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [view]);
+
+  const handleOpenSocialProfileFromBanner = useCallback(() => {
+    setPartnersInitialTab('profile');
+    setShareDraft(null);
+    setPartnersOpen(true);
+  }, []);
+
+  // Détection en arrière-plan des nouveaux abonnés et réactions Respect
+  useEffect(() => {
+    if (view !== 'app' || !profile || isOffline) return;
+    let cancelled = false;
+    let unsubscribe: (() => void) | undefined;
+
+    void import('./services/socialOnlineService')
+      .then(({ resolveAthleteOnlineId, socialOnlineService }) => {
+        if (cancelled) return;
+        const myId = resolveAthleteOnlineId(profile);
+
+        const refreshCount = () => {
+          void socialOnlineService
+            .fetchUnreadNotifications(myId)
+            .then((items) => {
+              if (!cancelled) setSocialNotifCount(items.length);
+            })
+            .catch(() => {});
+        };
+
+        refreshCount();
+        unsubscribe = socialOnlineService.subscribeToSocialNotifications(
+          myId,
+          refreshCount
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [view, profile, isOffline]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -281,7 +424,7 @@ export default function App() {
     } catch (err) {
       return err instanceof Error
         ? err.message
-        : 'Impossible de lire ce fichier de sauvegarde JSON.';
+        : 'Impossible de lire ce fichier de sauvegarde.';
     }
   };
 
@@ -307,6 +450,11 @@ export default function App() {
   const handleSelectTab = (tab: TabKey) => {
     setActiveTab(tab);
     mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenShareWithFriends = (draft: ShareDraftPayload) => {
+    setShareDraft(draft);
+    setPartnersOpen(true);
   };
 
   const handleEnterApp = async (
@@ -463,7 +611,7 @@ export default function App() {
     a.download = `repzy-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('Sauvegarde JSON téléchargée.');
+    showToast('Sauvegarde téléchargée.');
   };
 
   const handleImportJSON = async (file: File) => {
@@ -471,10 +619,12 @@ export default function App() {
       const content = await file.text();
       await storageService.importFromJSON(content);
       await refreshAll(true);
-      showToast('Sauvegarde JSON importée avec succès.');
+      showToast('Sauvegarde restaurée avec succès.');
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Erreur lors de l’import JSON.'
+        err instanceof Error
+          ? err.message
+          : 'Erreur lors de la restauration de la sauvegarde.'
       );
     }
   };
@@ -557,7 +707,7 @@ export default function App() {
                 onClick={handleReturnLanding}
                 title="Revenir à la page d'accueil"
                 aria-label="REPZY — Revenir à la page d'accueil"
-                className="flex items-center min-h-11 hover:opacity-85 transition cursor-pointer shrink-0"
+                className="flex items-center min-h-11 hover:opacity-85 repzy-logo-glow cursor-pointer shrink-0"
               >
                 <RepzyLogo size="sm" />
               </button>
@@ -589,6 +739,34 @@ export default function App() {
                   <span className="hidden sm:inline">Télécharger l’app</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShareDraft(null);
+                  setPartnersOpen(true);
+                }}
+                aria-label="Partenaires et Compétition"
+                title="Partenaires & Compétition"
+                className="relative w-11 h-11 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-primary)] hover:border-[var(--accent)] repzy-press cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-[var(--accent)]" />
+                {socialNotifCount > 0 ? (
+                  <span
+                    aria-label={`${socialNotifCount} nouvelle(s) notification(s)`}
+                    className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-[#4EE388] text-black text-[10px] font-black flex items-center justify-center ring-2 ring-[var(--bg-main)] repzy-pulse-glow tabular-nums"
+                  >
+                    {socialNotifCount > 9 ? '9+' : socialNotifCount}
+                  </span>
+                ) : (
+                  !isOffline && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[#4EE388] ring-2 ring-[var(--bg-card)]"
+                    />
+                  )
+                )}
+              </button>
 
               <button
                 type="button"
@@ -724,6 +902,7 @@ export default function App() {
                   </button>
                 </div>
 
+                <div key={workoutMode} className="repzy-tab-enter">
                 {workoutMode === 'musculation' ? (
                   <LiveWorkoutTab
                     profile={profile}
@@ -734,13 +913,16 @@ export default function App() {
                     }
                     onClearActiveProgramDay={() => setActiveProgramDay(null)}
                     onWorkoutSaved={() => refreshAll(true)}
+                    onShareWorkoutWithFriends={handleOpenShareWithFriends}
                   />
                 ) : (
                   <CardioTab
                     profile={profile}
                     onCardioSaved={() => refreshAll(true)}
+                    onShareCardioWithFriends={handleOpenShareWithFriends}
                   />
                 )}
+                </div>
               </div>
             )}
             {activeTab === 'stats' && (
@@ -796,24 +978,79 @@ export default function App() {
                   type="button"
                   onClick={() => handleSelectTab(key)}
                   aria-current={active ? 'page' : undefined}
-                  className={`min-h-12 flex flex-col items-center justify-center gap-1 rounded-xl transition cursor-pointer ${
+                  className={`min-h-12 flex flex-col items-center justify-center gap-0.5 rounded-xl repzy-press cursor-pointer ${
                     active
                       ? 'text-[var(--accent)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Icon
-                    className={`w-5 h-5 ${active ? 'stroke-[2.5]' : 'stroke-[2]'}`}
+                    className={`w-5 h-5 transition-transform duration-200 ${
+                      active
+                        ? 'stroke-[2.5] -translate-y-0.5 scale-105'
+                        : 'stroke-[2]'
+                    }`}
                   />
                   <span className="text-[11px] font-bold leading-none">
                     {label}
                   </span>
+                  <span
+                    aria-hidden="true"
+                    className={`w-1.5 h-1.5 rounded-full transition-all duration-200 ${
+                      active
+                        ? 'bg-[#4EE388] scale-100 opacity-100 repzy-pulse-glow'
+                        : 'scale-0 opacity-0'
+                    }`}
+                  />
                 </button>
               );
             })}
           </div>
         </nav>
       </div>
+
+      {partnersOpen && (
+        <PartnersErrorBoundary
+          onClose={() => {
+            setPartnersOpen(false);
+            setPartnersInitialTab('feed');
+            setShareDraft(null);
+          }}
+        >
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-40 bg-[#000000] text-white flex flex-col items-center justify-center gap-3 p-6">
+                <div className="w-8 h-8 rounded-full border-2 border-[#4EE388] border-t-transparent animate-spin" />
+                <p className="text-xs font-bold text-[#A1A1AA]">
+                  Chargement de Partenaires &amp; Compétition…
+                </p>
+              </div>
+            }
+          >
+            <PartnersView
+              profile={profile}
+              workouts={workouts}
+              cardioSessions={cardioSessions}
+              plannedSessions={plannedSessions}
+              prefillShare={shareDraft}
+              initialTab={partnersInitialTab}
+              onClearPrefillShare={() => setShareDraft(null)}
+              onSaveProfile={handleSaveProfile}
+              onNotificationsChanged={setSocialNotifCount}
+              onClose={() => {
+                setPartnersOpen(false);
+                setPartnersInitialTab('feed');
+                setShareDraft(null);
+              }}
+              onNotify={showToast}
+            />
+          </Suspense>
+        </PartnersErrorBoundary>
+      )}
+
+      <PwaUpdateBanner
+        onOpenSocialProfile={handleOpenSocialProfileFromBanner}
+      />
 
       <InstallDemoModal
         open={installModalOpen}

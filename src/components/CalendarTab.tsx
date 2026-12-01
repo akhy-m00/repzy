@@ -20,7 +20,6 @@ import {
   JOURS_SEMAINE_FR,
 } from '../lib/weeklyReportEngine';
 import { computeStreaksAndBadges } from '../lib/badgesEngine';
-import { downloadWeeklyReportPDF } from '../lib/pdfReportGenerator';
 import { PROGRAMMES_DEFAUT } from '../data/defaultWorkouts';
 import type {
   CardioSessionRecord,
@@ -280,13 +279,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
         <button
           type="button"
           onClick={() => {
-            void downloadWeeklyReportPDF(
-              weeklyReport,
-              profile,
-              badgesSummary,
-              workouts,
-              cardioSessions
-            ).catch(() => {});
+            void import('../lib/pdfReportGenerator')
+              .then(({ downloadWeeklyReportPDF }) =>
+                downloadWeeklyReportPDF(
+                  weeklyReport,
+                  profile,
+                  badgesSummary,
+                  workouts,
+                  cardioSessions
+                )
+              )
+              .catch(() => {});
           }}
           className="repzy-btn-primary w-full py-2.5 text-xs flex items-center justify-center gap-2 cursor-pointer"
         >

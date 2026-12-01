@@ -22,10 +22,10 @@ import {
 } from '../lib/fitnessEngine';
 import {
   analyzeWeeklyReport,
+  calculateWeeklyScore,
   getMondayISO,
 } from '../lib/weeklyReportEngine';
 import { computeStreaksAndBadges } from '../lib/badgesEngine';
-import { downloadWeeklyReportPDF } from '../lib/pdfReportGenerator';
 import type {
   CardioSessionRecord,
   MensurationRecord,
@@ -107,6 +107,17 @@ export const StatsTab: React.FC<StatsTabProps> = ({
         cardioSessions,
       }),
     [reportWeekStart, profile, plannedSessions, workouts, weighIns, cardioSessions]
+  );
+
+  const weeklyScore = useMemo(
+    () =>
+      calculateWeeklyScore({
+        weekStartISO: reportWeekStart,
+        workouts,
+        cardioSessions,
+        plannedSessions,
+      }),
+    [reportWeekStart, workouts, cardioSessions, plannedSessions]
   );
 
   const badgesSummary = useMemo(
@@ -285,7 +296,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
 
             {/* 3 compteurs simples de la semaine */}
             <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
-              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0">
+              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0 animate-repzy-enter stagger-1">
                 <span className="text-[10px] uppercase text-[var(--text-secondary)] block truncate">
                   Séances
                 </span>
@@ -293,7 +304,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
                   {weekActivities.length}
                 </strong>
               </div>
-              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0">
+              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0 animate-repzy-enter stagger-2">
                 <span className="text-[10px] uppercase text-[var(--text-secondary)] block truncate">
                   Volume
                 </span>
@@ -301,7 +312,7 @@ export const StatsTab: React.FC<StatsTabProps> = ({
                   {weeklyStrengthVolumeKg.toLocaleString('fr-FR')} kg
                 </strong>
               </div>
-              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0">
+              <div className="p-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] min-w-0 animate-repzy-enter stagger-3">
                 <span className="text-[10px] uppercase text-[var(--text-secondary)] block truncate">
                   Cardio
                 </span>
@@ -309,6 +320,74 @@ export const StatsTab: React.FC<StatsTabProps> = ({
                   {weeklyReport.cardioTotalKm.toFixed(2)} km
                 </strong>
               </div>
+            </div>
+
+            {/* Score de Performance Hebdomadaire (/100) + Muscles travaillés */}
+            <div className="p-3.5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2.5 tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[11px] uppercase tracking-wider font-bold text-[var(--text-secondary)] block">
+                    Score de la Semaine
+                  </span>
+                  <div className="flex items-baseline gap-1.5 mt-0.5">
+                    <span className="text-2xl font-black text-[var(--accent)]">
+                      {weeklyScore.score}
+                    </span>
+                    <span className="text-xs font-bold text-[var(--text-secondary)]">
+                      / 100
+                    </span>
+                  </div>
+                </div>
+                <span
+                  className={`text-[11px] font-extrabold px-2.5 py-1 rounded-full ${
+                    weeklyScore.score >= 80
+                      ? 'bg-[#4EE388]/15 text-[#4EE388]'
+                      : weeklyScore.score >= 55
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : weeklyScore.score > 0
+                          ? 'bg-[var(--warning)]/15 text-[var(--warning)]'
+                          : 'bg-[var(--bg-main)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {weeklyScore.appreciation}
+                </span>
+              </div>
+
+              <div className="h-2 w-full rounded-full bg-[var(--bg-main)] overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-500 ease-out"
+                  style={{
+                    width: `${weeklyScore.score}%`,
+                    backgroundColor: 'var(--accent)',
+                  }}
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                <span>Régularité : {weeklyScore.regularityPoints}/40</span>
+                <span className="text-center">
+                  Intensité : {weeklyScore.volumeIntensityPoints}/35
+                </span>
+                <span className="text-right">
+                  Équilibre : {weeklyScore.muscleBalancePoints}/25
+                </span>
+              </div>
+
+              {weeklyScore.muscleBreakdown.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
+                  {weeklyScore.muscleBreakdown.map((m) => (
+                    <span
+                      key={`${m.label}-${m.unit}`}
+                      className="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+                    >
+                      {m.label}{' '}
+                      <strong className="text-[var(--accent)]">
+                        ({m.count} {m.unit})
+                      </strong>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Liste chronologique de ce qui a été fait cette semaine */}
@@ -343,13 +422,17 @@ export const StatsTab: React.FC<StatsTabProps> = ({
             <button
               type="button"
               onClick={() => {
-                void downloadWeeklyReportPDF(
-                  weeklyReport,
-                  profile,
-                  badgesSummary,
-                  workouts,
-                  cardioSessions
-                ).catch(() => {});
+                void import('../lib/pdfReportGenerator')
+                  .then(({ downloadWeeklyReportPDF }) =>
+                    downloadWeeklyReportPDF(
+                      weeklyReport,
+                      profile,
+                      badgesSummary,
+                      workouts,
+                      cardioSessions
+                    )
+                  )
+                  .catch(() => {});
               }}
               className="repzy-btn-secondary w-full py-2.5 text-xs flex items-center justify-center gap-2 cursor-pointer"
             >
@@ -575,13 +658,15 @@ export const StatsTab: React.FC<StatsTabProps> = ({
                 strokeDasharray="4 4"
                 strokeWidth={1.5}
               />
-              {/* Courbe réelle */}
+              {/* Courbe réelle animée */}
               <polyline
                 fill="none"
                 stroke="var(--accent)"
                 strokeWidth={2.5}
                 strokeLinejoin="round"
                 strokeLinecap="round"
+                pathLength={1}
+                className="repzy-svg-draw"
                 points={chartData.polyline}
               />
               {/* Points */}

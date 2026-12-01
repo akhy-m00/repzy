@@ -6,6 +6,9 @@
   "license": "MIT",
   "description": "REPZY - Application PWA open-source et local-first pour le suivi sportif pas à pas en salle de sport.",
   "type": "module",
+  "browserslist": [
+    "defaults"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -14,6 +17,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "dexie": "^4.0.11",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",

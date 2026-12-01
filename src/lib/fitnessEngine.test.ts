@@ -15,6 +15,7 @@ import {
 import {
   analyzeWeeklyReport,
   calculatePlannedVsCompleted,
+  calculateWeeklyScore,
 } from './weeklyReportEngine';
 import {
   buildWeeklyReportPDFDoc,
@@ -49,6 +50,12 @@ import {
   buildHonestCoachVerdict,
   buildProgressionChartSeries,
 } from './progressionChart';
+import {
+  adaptExerciseToMorphology,
+  EXERCISE_LIBRARY,
+  getExercisesByMuscleGroup,
+  MUSCLE_GROUPS,
+} from '../data/exerciseLibrary';
 import {
   createDefaultProfile,
   isProfileComplete,
@@ -1473,6 +1480,223 @@ describe('REPZY — Courbe de Progression & Verdict Honnête du Coach (App & PDF
     expect(neutralVerdict.tone).toBe('neutral');
     expect(neutralVerdict.deltaPct).toBe(0);
     expect(neutralVerdict.message).toContain('Point de référence');
+  });
+});
+
+describe('REPZY — Bibliothèque Complète, Mode Multi-Muscles & Score Hebdomadaire (/100)', () => {
+  it('Scénario 34 : Intégrité de exerciseLibrary.ts (9 sous-parties musculaires, consignes & morphologie)', () => {
+    expect(MUSCLE_GROUPS).toHaveLength(9);
+    expect(EXERCISE_LIBRARY.length).toBeGreaterThanOrEqual(50);
+
+    const expectedGroups = [
+      'Pectoraux',
+      'Dos',
+      'Épaules',
+      'Biceps',
+      'Triceps',
+      'Abdominaux & Gainage',
+      'Quadriceps',
+      'Ischio-jambiers & Fessiers',
+      'Mollets',
+    ] as const;
+
+    for (const g of expectedGroups) {
+      const list = getExercisesByMuscleGroup(g);
+      expect(list.length).toBeGreaterThanOrEqual(3);
+      for (const ex of list) {
+        expect(ex.id.length).toBeGreaterThan(3);
+        expect(ex.name.length).toBeGreaterThan(2);
+        expect(ex.instructions.length).toBeGreaterThanOrEqual(2);
+        expect(ex.targetDetail.length).toBeGreaterThan(5);
+      }
+    }
+
+    // Adaptation morphologique : Ectomorphe repos >= 120s vs Endomorphe repos <= 60s
+    const bench = EXERCISE_LIBRARY.find(
+      (e) => e.id === 'pec-developpe-couche-barre'
+    )!;
+    const ecto = adaptExerciseToMorphology(bench, 'ectomorphe');
+    const endo = adaptExerciseToMorphology(bench, 'endomorphe');
+    expect(ecto.restSeconds).toBeGreaterThanOrEqual(120);
+    expect(endo.restSeconds).toBeLessThanOrEqual(60);
+    expect(endo.reps).toBeGreaterThanOrEqual(ecto.reps);
+  });
+
+  it('Scénario 35 : Séance multi-muscles (Pectoraux + Quadriceps + Abdominaux) sauvegardée le même jour', () => {
+    const multiMuscleWorkout: SeanceEnregistree = {
+      dateISO: '2026-03-09',
+      horodatageISO: '2026-03-09T19:15:00.000Z',
+      startedAt: '2026-03-09T18:15:00.000Z',
+      endedAt: '2026-03-09T19:15:00.000Z',
+      durationSeconds: 3600,
+      dureeMinutes: 60,
+      programmeId: 'seance-libre',
+      programmeNom: 'Séance Libre · Pectoraux + Quadriceps + Abdominaux & Gainage',
+      volumeTotalKg: 3840,
+      disciplineRatePct: 100,
+      musclesWorked: ['Pectoraux', 'Quadriceps', 'Abdominaux & Gainage'],
+      exercices: [
+        {
+          exerciceId: 'pec-developpe-couche-barre',
+          nom: 'Développé couché barre',
+          groupeMusculaire: 'Pectoraux',
+          zoneCorps: 'haut',
+          seriesPrevues: 4,
+          meilleur1RM: 76,
+          surchargeSuggereeKg: 62.5,
+          series: Array.from({ length: 4 }, () => ({
+            repsPrevues: 8,
+            repsRealisees: 8,
+            chargeKg: 60,
+            validee: true,
+            plannedReps: 8,
+            plannedWeight: 60,
+            completedReps: 8,
+            completedWeight: 60,
+          })),
+        },
+        {
+          exerciceId: 'quad-squat-barre',
+          nom: 'Squat barre libre',
+          groupeMusculaire: 'Quadriceps',
+          zoneCorps: 'bas',
+          seriesPrevues: 4,
+          meilleur1RM: 89,
+          surchargeSuggereeKg: 75,
+          series: Array.from({ length: 4 }, () => ({
+            repsPrevues: 8,
+            repsRealisees: 8,
+            chargeKg: 70,
+            validee: true,
+            plannedReps: 8,
+            plannedWeight: 70,
+            completedReps: 8,
+            completedWeight: 70,
+          })),
+        },
+        {
+          exerciceId: 'abdo-crunch',
+          nom: 'Crunch au sol / poulie haute',
+          groupeMusculaire: 'Abdominaux & Gainage',
+          zoneCorps: 'haut',
+          seriesPrevues: 3,
+          meilleur1RM: 0,
+          surchargeSuggereeKg: 0,
+          series: Array.from({ length: 3 }, () => ({
+            repsPrevues: 20,
+            repsRealisees: 20,
+            chargeKg: 0,
+            validee: true,
+            plannedReps: 20,
+            plannedWeight: 0,
+            completedReps: 20,
+            completedWeight: 0,
+          })),
+        },
+      ],
+    };
+
+    expect(multiMuscleWorkout.musclesWorked).toEqual([
+      'Pectoraux',
+      'Quadriceps',
+      'Abdominaux & Gainage',
+    ]);
+    expect(multiMuscleWorkout.exercices).toHaveLength(3);
+
+    const score = calculateWeeklyScore({
+      weekStartISO: '2026-03-09',
+      workouts: [multiMuscleWorkout],
+      cardioSessions: [],
+      weeklyTargetSessions: 3,
+    });
+
+    // Les 3 zones (haut, bas, abdos) sont couvertes dans la même séance !
+    expect(score.zonesWorked.upper).toBe(true);
+    expect(score.zonesWorked.lower).toBe(true);
+    expect(score.zonesWorked.coreOrCardio).toBe(true);
+    expect(score.muscleBreakdown.map((m) => m.label)).toContain('Pectoraux');
+    expect(score.muscleBreakdown.map((m) => m.label)).toContain('Quadriceps');
+  });
+
+  it('Scénario 36 : Score Hebdomadaire (/100) — strictement 0/100 si vide et proportionnel si séances multi-muscles', () => {
+    // 1. Semaine vide -> strictement 0 / 100
+    const emptyScore = calculateWeeklyScore({
+      weekStartISO: '2026-03-09',
+      workouts: [],
+      cardioSessions: [],
+    });
+    expect(emptyScore.score).toBe(0);
+    expect(emptyScore.regularityPoints).toBe(0);
+    expect(emptyScore.volumeIntensityPoints).toBe(0);
+    expect(emptyScore.muscleBalancePoints).toBe(0);
+    expect(emptyScore.muscleBreakdown).toHaveLength(0);
+
+    // 2. Semaine complète équilibrée (3 séances multi-muscles + 1 sortie cardio 5 km) -> score élevé (>= 80 / 100)
+    const makeDayWorkout = (
+      dateISO: string,
+      group: string,
+      zoneCorps: 'haut' | 'bas'
+    ): SeanceEnregistree => ({
+      dateISO,
+      horodatageISO: `${dateISO}T19:00:00.000Z`,
+      dureeMinutes: 50,
+      programmeId: 'seance-libre',
+      programmeNom: `Séance Libre · ${group}`,
+      volumeTotalKg: 2400,
+      exercices: [
+        {
+          exerciceId: `ex-${group}`,
+          nom: `Exercice ${group}`,
+          groupeMusculaire: group,
+          zoneCorps,
+          seriesPrevues: 8,
+          meilleur1RM: 80,
+          surchargeSuggereeKg: 65,
+          series: Array.from({ length: 8 }, () => ({
+            repsPrevues: 10,
+            repsRealisees: 10,
+            chargeKg: 60,
+            validee: true,
+            plannedReps: 10,
+            plannedWeight: 60,
+            completedReps: 10,
+            completedWeight: 60,
+          })),
+        },
+      ],
+    });
+
+    const fullScore = calculateWeeklyScore({
+      weekStartISO: '2026-03-09',
+      workouts: [
+        makeDayWorkout('2026-03-09', 'Pectoraux', 'haut'),
+        makeDayWorkout('2026-03-11', 'Dos', 'haut'),
+        makeDayWorkout('2026-03-13', 'Quadriceps', 'bas'),
+      ],
+      cardioSessions: [
+        {
+          dateISO: '2026-03-14',
+          startedAt: '2026-03-14T09:00:00.000Z',
+          endedAt: '2026-03-14T09:28:00.000Z',
+          activity: 'course_exterieur',
+          distanceKm: 5.2,
+          durationSeconds: 1680,
+          avgSpeedKmh: 11.1,
+          avgPaceFormatted: `5'23"/km`,
+          caloriesKcal: 360,
+          splits: [],
+          routePoints: [],
+          isManualMode: false,
+        },
+      ],
+      weeklyTargetSessions: 3,
+    });
+
+    expect(fullScore.score).toBeGreaterThanOrEqual(90);
+    expect(fullScore.score).toBeLessThanOrEqual(100);
+    expect(fullScore.regularityPoints).toBe(40);
+    expect(fullScore.muscleBalancePoints).toBe(25);
+    expect(fullScore.appreciation).toBe('Performance Élite');
   });
 });
 

@@ -1,3 +1,5 @@
+process.env.BROWSERSLIST = process.env.BROWSERSLIST || 'defaults';
+
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -5,10 +7,10 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
   plugins: [
-    react(),
+    react({ babel: { configFile: false, babelrc: false } }),
     tailwindcss(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       includeAssets: [
         'favicon.png',
         'apple-touch-icon.png',
@@ -52,12 +54,46 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
-        skipWaiting: true,
       },
       devOptions: {
-        enabled: true,
+        enabled: false,
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('html2canvas')) {
+              return 'vendor-html2canvas';
+            }
+            if (id.includes('canvg') || id.includes('stackblur') || id.includes('core-js') || id.includes('svg-pathdata')) {
+              return 'vendor-svgcanvas';
+            }
+            if (id.includes('jspdf')) {
+              return 'vendor-pdf';
+            }
+            if (id.includes('@supabase')) {
+              return 'vendor-social';
+            }
+            if (id.includes('dexie')) {
+              return 'vendor-storage';
+            }
+            if (id.includes('lucide-react')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+          }
+          if (id.includes('/src/data/')) {
+            return 'app-data';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });
 

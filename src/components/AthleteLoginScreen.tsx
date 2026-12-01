@@ -243,8 +243,8 @@ export const AthleteLoginScreen: React.FC<AthleteLoginScreenProps> = ({
               >
                 <Upload className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                 {importing
-                  ? 'Importation de la sauvegarde…'
-                  : 'Nouveau téléphone ? Importer mon fichier de sauvegarde (.json)'}
+                  ? 'Restauration de la sauvegarde…'
+                  : 'Nouveau téléphone ? Importer ma sauvegarde'}
               </button>
               <input
                 ref={fileInputRef}
@@ -256,7 +256,7 @@ export const AthleteLoginScreen: React.FC<AthleteLoginScreenProps> = ({
 
               <div className="flex items-center justify-center gap-1.5 text-[11px] text-[var(--text-muted)]">
                 <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                <span>Stockage local IndexedDB • 100 % hors-ligne</span>
+                <span>Mémoire privée sur ton appareil • 100 % hors-ligne</span>
               </div>
             </div>
           </div>

@@ -160,17 +160,19 @@ body {
 }
 
 /* Form inputs: 16px minimum (1rem) to prevent iOS auto-zoom on focus */
-.repzy-input {
-  background-color: var(--bg-input);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  border-radius: 0.75rem;
-  padding: 0.625rem 0.875rem;
-  font-size: 1rem;
-  line-height: 1.4;
-  min-height: 2.75rem;
-  width: 100%;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+@layer components {
+  .repzy-input {
+    background-color: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    border-radius: 0.75rem;
+    padding: 0.625rem 0.875rem;
+    font-size: 1rem;
+    line-height: 1.4;
+    min-height: 2.75rem;
+    width: 100%;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
 }
 
 .repzy-input:focus {
@@ -206,11 +208,11 @@ body {
   font-weight: 700;
   border-radius: 0.875rem;
   min-height: 2.75rem;
-  transition: transform 100ms ease, opacity 150ms ease;
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease;
 }
 
 .repzy-btn-primary:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .repzy-btn-secondary {
@@ -220,21 +222,21 @@ body {
   font-weight: 600;
   border-radius: 0.875rem;
   min-height: 2.75rem;
-  transition: transform 100ms ease, border-color 150ms ease;
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease;
 }
 
 .repzy-btn-secondary:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 /* ============================================================================
- * Smooth, compositor-friendly motion (respects prefers-reduced-motion)
+ * Smooth, GPU-only 60 FPS motion (respects prefers-reduced-motion)
  * ============================================================================ */
 
 @keyframes repzy-fade-up {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -253,31 +255,212 @@ body {
   }
 }
 
-.repzy-view-enter {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: repzy-fade-up 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+@keyframes repzy-pulse-halo {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(1);
   }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes repzy-ring-expand {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+@keyframes repzy-check-pop {
+  0% {
+    transform: scale(0.78);
+  }
+  55% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes repzy-respect-bounce {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.24) translateY(-2px);
+  }
+  70% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes repzy-svg-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes repzy-area-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-repzy-enter {
+  animation: repzy-fade-up 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.stagger-1 {
+  animation-delay: 45ms;
+}
+.stagger-2 {
+  animation-delay: 90ms;
+}
+.stagger-3 {
+  animation-delay: 135ms;
+}
+.stagger-4 {
+  animation-delay: 180ms;
+}
+.stagger-5 {
+  animation-delay: 225ms;
+}
+
+.repzy-press {
+  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, background-color 150ms ease;
+}
+
+.repzy-press:active {
+  transform: scale(0.97);
+}
+
+.repzy-pulse-glow {
+  position: relative;
+}
+
+.repzy-pulse-glow::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 1.5px solid rgba(78, 227, 136, 0.45);
+  pointer-events: none;
+  animation: repzy-pulse-halo 2.2s ease-in-out infinite;
+}
+
+.repzy-logo-glow {
+  filter: drop-shadow(0 0 8px rgba(78, 227, 136, 0.28));
+  transition: filter 250ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.repzy-logo-glow:active {
+  transform: scale(0.97);
+}
+
+.repzy-set-checked {
+  position: relative;
+  animation: repzy-check-pop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.repzy-set-checked::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 2px solid #4EE388;
+  pointer-events: none;
+  animation: repzy-ring-expand 520ms ease-out forwards;
+}
+
+.repzy-celebrate-badge {
+  position: relative;
+  display: inline-flex;
+  animation: repzy-check-pop 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.repzy-celebrate-badge::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 2px solid rgba(78, 227, 136, 0.75);
+  pointer-events: none;
+  animation: repzy-ring-expand 700ms ease-out forwards;
+}
+
+.repzy-respect-active {
+  animation: repzy-respect-bounce 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.repzy-svg-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: repzy-svg-draw 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.repzy-area-fade {
+  animation: repzy-area-fade 550ms ease-out 120ms both;
+}
+
+.repzy-view-enter {
+  animation: repzy-fade-up 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .repzy-tab-enter {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: repzy-tab-enter 200ms ease-out both;
-  }
+  animation: repzy-tab-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .repzy-stagger-1 {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: repzy-fade-up 380ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
-  }
+  animation: repzy-fade-up 280ms cubic-bezier(0.22, 1, 0.36, 1) 45ms both;
 }
 .repzy-stagger-2 {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: repzy-fade-up 380ms cubic-bezier(0.22, 1, 0.36, 1) 110ms both;
-  }
+  animation: repzy-fade-up 280ms cubic-bezier(0.22, 1, 0.36, 1) 90ms both;
 }
 .repzy-stagger-3 {
-  @media (prefers-reduced-motion: no-preference) {
-    animation: repzy-fade-up 380ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+  animation: repzy-fade-up 280ms cubic-bezier(0.22, 1, 0.36, 1) 135ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-repzy-enter,
+  .repzy-view-enter,
+  .repzy-tab-enter,
+  .repzy-stagger-1,
+  .repzy-stagger-2,
+  .repzy-stagger-3,
+  .repzy-set-checked,
+  .repzy-set-checked::after,
+  .repzy-celebrate-badge,
+  .repzy-celebrate-badge::after,
+  .repzy-respect-active,
+  .repzy-pulse-glow::after,
+  .repzy-svg-draw,
+  .repzy-area-fade {
+    animation: none !important;
+    stroke-dasharray: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+
+  .repzy-press:active,
+  .repzy-btn-primary:active,
+  .repzy-btn-secondary:active,
+  .repzy-logo-glow:active {
+    transform: none !important;
   }
 }
 

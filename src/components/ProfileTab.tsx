@@ -687,15 +687,15 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold flex items-center gap-2">
             <Database className="w-4 h-4 text-[var(--accent)]" />
-            Données Local-First (IndexedDB)
+            Sauvegarde Privée sur l’Appareil
           </h3>
           <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
             100 % Hors Ligne
           </span>
         </div>
         <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-          Toutes vos données restent sur votre appareil. Exportez une sauvegarde
-          JSON à tout moment ou importez-la sur un autre téléphone.
+          Toutes vos données restent sur votre appareil. Exportez une copie de
+          sauvegarde à tout moment ou restaurez-la sur un autre téléphone.
         </p>
         <div className="space-y-2.5 pt-1">
           <button
@@ -709,7 +709,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
           <label className="repzy-btn-secondary w-full py-2.5 px-3 text-xs flex items-center justify-center gap-2 cursor-pointer">
             <Upload className="w-4 h-4 text-[var(--accent)]" />
-            Importer une sauvegarde (.json)
+            Restaurer une sauvegarde
             <input
               type="file"
               accept="application/json,.json"

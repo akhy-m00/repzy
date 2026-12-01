@@ -1,0 +1,948 @@
+/**
+ * REPZY — Service Cloud Isolé « Partenaires & Compétition »
+ * ---------------------------------------------------------
+ * Module 100 % isolé du reste de l'application (qui reste strictement Local-First).
+ * Utilise les variables d'environnement optionnelles :
+ *   - VITE_SUPABASE_URL
+ *   - VITE_SUPABASE_ANON_KEY
+ *
+ * Si l'appareil est hors-ligne ou si les clés Supabase ne sont pas configurées,
+ * aucune erreur bloquante n'est levée et l'interface affiche un mode dégradé propre.
+ */
+
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { Morphologie, ProfilUtilisateur } from '../lib/fitnessEngine';
+
+export interface OnlineAthlete {
+  id: string;
+  first_name: string;
+  last_name: string;
+  handle: string;
+  morphology: Morphologie | string;
+  weekly_score: number;
+  total_workouts: number;
+  total_km: number;
+  bio?: string;
+  avatar_data?: string | null;
+  updated_at?: string;
+}
+
+export type SharedPostType = 'workout' | 'cardio' | 'note' | 'file';
+
+export interface SharedPostMetrics {
+  volumeKg?: number;
+  setsCount?: number;
+  exercisesCount?: number;
+  distanceKm?: number;
+  durationLabel?: string;
+  paceOrSpeed?: string;
+  weeklyScore?: number;
+  musclesWorked?: string[];
+  routePoints?: Array<{ lat: number; lon: number }>;
+}
+
+export interface SharedPostRecord {
+  id: string;
+  author_id: string;
+  author_name: string;
+  author_handle: string;
+  post_type: SharedPostType;
+  title: string;
+  summary: string;
+  note: string;
+  metrics_json: SharedPostMetrics;
+  attachment_name: string | null;
+  attachment_data: string | null;
+  image_data?: string | null;
+  respect_count: number;
+  created_at: string;
+}
+
+export interface PublishPostInput {
+  author_id: string;
+  author_name: string;
+  author_handle: string;
+  post_type: SharedPostType;
+  title: string;
+  summary: string;
+  note: string;
+  metrics_json: SharedPostMetrics;
+  attachment_name?: string | null;
+  attachment_data?: string | null;
+  image_data?: string | null;
+}
+
+export interface OnlineSocialStatus {
+  isOnline: boolean;
+  isConfigured: boolean;
+  ready: boolean;
+}
+
+export interface SocialNotificationItem {
+  id: string;
+  type: 'follow' | 'respect';
+  actorHandle: string;
+  actorName: string;
+  actor?: OnlineAthlete;
+  postId?: string;
+  postTitle?: string;
+  respectCount?: number;
+  respectDelta?: number;
+  isFollowingBack?: boolean;
+}
+
+interface LocalSocialNotifState {
+  dismissedFollowIds: string[];
+  seenRespectCounts: Record<string, number>;
+}
+
+function readLocalNotifState(myId: string): LocalSocialNotifState {
+  try {
+    const raw = window.localStorage.getItem(`repzy_social_notif_read_${myId}`);
+    if (!raw) return { dismissedFollowIds: [], seenRespectCounts: {} };
+    const parsed = JSON.parse(raw) as Partial<LocalSocialNotifState>;
+    return {
+      dismissedFollowIds: Array.isArray(parsed.dismissedFollowIds)
+        ? parsed.dismissedFollowIds
+        : [],
+      seenRespectCounts:
+        parsed.seenRespectCounts && typeof parsed.seenRespectCounts === 'object'
+          ? parsed.seenRespectCounts
+          : {},
+    };
+  } catch {
+    return { dismissedFollowIds: [], seenRespectCounts: {} };
+  }
+}
+
+function writeLocalNotifState(
+  myId: string,
+  state: LocalSocialNotifState
+): void {
+  try {
+    window.localStorage.setItem(
+      `repzy_social_notif_read_${myId}`,
+      JSON.stringify(state)
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function triggerNativeBrowserNotification(
+  myId: string,
+  items: SocialNotificationItem[]
+): void {
+  try {
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      typeof window.Notification !== 'function' ||
+      window.Notification?.permission !== 'granted' ||
+      !Array.isArray(items) ||
+      items.length === 0
+    ) {
+      return;
+    }
+
+    const pushedKey = `repzy_social_notif_pushed_${myId}`;
+    let pushedIds: string[] = [];
+    try {
+      const raw = window.localStorage.getItem(pushedKey);
+      pushedIds = raw ? (JSON.parse(raw) as string[]) : [];
+      if (!Array.isArray(pushedIds)) pushedIds = [];
+    } catch {
+      pushedIds = [];
+    }
+
+    const pushedSet = new Set(pushedIds);
+    let changed = false;
+
+    for (const item of items) {
+      if (!item?.id || pushedSet.has(item.id)) continue;
+      pushedSet.add(item.id);
+      changed = true;
+      try {
+        const body =
+          item.type === 'follow'
+            ? `${item.actorHandle || '@athlete'} s’est abonné à ton profil !`
+            : `+${item.respectDelta ?? 1} Respect sur « ${item.postTitle ?? 'ta séance'} »`;
+        new window.Notification('REPZY · Partenaires', {
+          body,
+          icon: '/pwa-192x192.png',
+        });
+      } catch {
+        // Ignore Notification constructor failures on restricted mobile browsers
+      }
+    }
+
+    if (changed) {
+      try {
+        window.localStorage.setItem(
+          pushedKey,
+          JSON.stringify(Array.from(pushedSet).slice(-100))
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  } catch {
+    // Never allow Notification API probing to crash the app (e.g., iOS Safari)
+  }
+}
+
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
+const SUPABASE_ANON_KEY = (
+  import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
+)?.trim();
+
+let cachedClient: SupabaseClient | null = null;
+
+export function getOnlineSocialStatus(): OnlineSocialStatus {
+  const isOnline =
+    typeof navigator !== 'undefined' ? navigator.onLine : false;
+  const isConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+  return {
+    isOnline,
+    isConfigured,
+    ready: isOnline && isConfigured,
+  };
+}
+
+function getSupabaseClient(): SupabaseClient | null {
+  const { ready } = getOnlineSocialStatus();
+  if (!ready || !SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+  if (!cachedClient) {
+    cachedClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+  }
+  return cachedClient;
+}
+
+export function resolveAthleteNames(profile: ProfilUtilisateur): {
+  firstName: string;
+  lastName: string;
+  fullName: string;
+} {
+  const parts = (profile.nom || 'Athlète REPZY').trim().split(/\s+/);
+  const firstName = profile.prenom?.trim() || parts[0] || 'Athlète';
+  const lastName =
+    profile.nomFamille?.trim() || parts.slice(1).join(' ') || 'REPZY';
+  const fullName = `${firstName} ${lastName}`.trim();
+  return { firstName, lastName, fullName };
+}
+
+export class SocialServiceError extends Error {
+  code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.name = 'SocialServiceError';
+    this.code = code;
+  }
+}
+
+export function resolveAthleteOnlineId(profile: ProfilUtilisateur): string {
+  if (profile.athleteKey && profile.athleteKey.trim().length >= 4) {
+    return profile.athleteKey.trim();
+  }
+  const storageKey = 'repzy_local_athlete_id';
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(storageKey);
+      if (saved && saved.trim().length >= 4) {
+        return saved.trim();
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+
+  const clean = (profile.nom || 'athlete')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 14);
+  const rand = Math.random().toString(36).slice(2, 6);
+  const generated = `repzy_${clean || 'athlete'}_${rand}`;
+
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(storageKey, generated);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+
+  return generated;
+}
+
+export function normalizeHandleForDb(raw: string): string {
+  const cleaned = (raw || '')
+    .replace(/^@+/, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '')
+    .slice(0, 20);
+  if (cleaned.length >= 3) return cleaned;
+  return `${cleaned || 'athlete'}repzy`.slice(0, 12);
+}
+
+export function formatCustomHandle(raw: string): string {
+  const cleaned = (raw || '')
+    .replace(/^@+/, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '')
+    .slice(0, 20);
+  return cleaned ? `@${cleaned}` : '';
+}
+
+export function formatDisplayHandle(raw: string): string {
+  const clean = (raw || '').replace(/^@+/, '').trim();
+  return clean ? `@${clean}` : '@athlete';
+}
+
+export function buildAthleteHandle(
+  firstName: string,
+  lastName: string,
+  athleteId: string
+): string {
+  const base = `${firstName}${lastName}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 16);
+  const suffix = athleteId.replace(/[^a-z0-9]/gi, '').slice(-3).toLowerCase();
+  return `@${base || 'athlete'}${suffix ? suffix : ''}`;
+}
+
+function isOptionalColumnError(
+  error: { message?: string; code?: string; details?: string } | null
+): boolean {
+  if (!error) return false;
+  if (error.code === '42703' || error.code === 'PGRST204') return true;
+  const hay = `${error.message ?? ''} ${error.details ?? ''}`.toLowerCase();
+  return (
+    hay.includes('bio') ||
+    hay.includes('avatar_data') ||
+    hay.includes('image_data') ||
+    hay.includes('updated_at') ||
+    hay.includes('schema cache') ||
+    hay.includes('column')
+  );
+}
+
+function isHandleConflictError(
+  error: { message?: string; code?: string; details?: string } | null
+): boolean {
+  if (!error) return false;
+  if (error.code === '23505') return true;
+  const hay = `${error.message ?? ''} ${error.details ?? ''}`.toLowerCase();
+  return (
+    hay.includes('duplicate key') ||
+    hay.includes('unique constraint') ||
+    hay.includes('athletes_handle_key')
+  );
+}
+
+function appendNumericHandleSuffix(handle: string, suffix: number): string {
+  const normalized = normalizeHandleForDb(handle);
+  const body = normalized.replace(/\d+$/, '').slice(0, 16) || 'athlete';
+  return `${body}${suffix}`;
+}
+
+export const socialOnlineService = {
+  getStatus: getOnlineSocialStatus,
+
+  async isHandleAvailable(handle: string, myId: string): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client) return true;
+    const dbHandle = normalizeHandleForDb(handle);
+    if (dbHandle.length < 3) return false;
+
+    const { data, error } = await client
+      .from('athletes')
+      .select('id')
+      .or(`handle.eq.${dbHandle},handle.eq.@${dbHandle}`)
+      .neq('id', myId)
+      .limit(1);
+
+    if (error) return true;
+    return (data ?? []).length === 0;
+  },
+
+  async syncMyAthleteProfile(athlete: OnlineAthlete): Promise<OnlineAthlete | null> {
+    const client = getSupabaseClient();
+    if (!client) return null;
+
+    let includeOptional = true;
+    const safeId =
+      athlete.id && athlete.id.trim().length >= 4
+        ? athlete.id.trim()
+        : `repzy_${Math.random().toString(36).slice(2, 10)}`;
+    const safeFirstName = athlete.first_name?.trim() || 'Athlète';
+    const safeLastName = athlete.last_name?.trim() || 'REPZY';
+    const safeMorphology = athlete.morphology?.trim() || 'ectomorphe';
+    const safeWeeklyScore = Number.isFinite(Number(athlete.weekly_score))
+      ? Math.max(0, Math.min(100, Math.round(Number(athlete.weekly_score))))
+      : 0;
+    const safeTotalWorkouts = Number.isFinite(Number(athlete.total_workouts))
+      ? Math.max(0, Math.round(Number(athlete.total_workouts)))
+      : 0;
+    const safeTotalKm = Number.isFinite(Number(athlete.total_km))
+      ? Math.round(Number(athlete.total_km) * 100) / 100
+      : 0;
+
+    let currentHandle = normalizeHandleForDb(athlete.handle);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const basePayload = {
+        id: safeId,
+        first_name: safeFirstName,
+        last_name: safeLastName,
+        handle: currentHandle,
+        morphology: safeMorphology,
+        weekly_score: safeWeeklyScore,
+        total_workouts: safeTotalWorkouts,
+        total_km: safeTotalKm,
+      };
+
+      const payload = includeOptional
+        ? {
+            ...basePayload,
+            bio: (athlete.bio ?? '').trim(),
+            avatar_data: athlete.avatar_data ?? null,
+            updated_at: new Date().toISOString(),
+          }
+        : basePayload;
+
+      const { data, error } = await client
+        .from('athletes')
+        .upsert(payload, { onConflict: 'id' })
+        .select()
+        .single();
+
+      if (!error) {
+        return data as OnlineAthlete;
+      }
+
+      if (includeOptional && isOptionalColumnError(error)) {
+        includeOptional = false;
+        continue;
+      }
+
+      if (isHandleConflictError(error)) {
+        const suffix =
+          attempt === 0 ? 2 : Math.floor(10 + Math.random() * 989);
+        currentHandle = appendNumericHandleSuffix(athlete.handle, suffix);
+        continue;
+      }
+
+      throw new SocialServiceError(error.message, error.code);
+    }
+
+    return null;
+  },
+
+  async searchAthletes(
+    query: string,
+    excludeId: string
+  ): Promise<OnlineAthlete[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    const cleaned = query.trim().replace(/[%_,]/g, '');
+    let req = client
+      .from('athletes')
+      .select('*')
+      .neq('id', excludeId)
+      .order('weekly_score', { ascending: false })
+      .limit(25);
+
+    if (cleaned.length > 0) {
+      req = req.or(
+        `first_name.ilike.%${cleaned}%,last_name.ilike.%${cleaned}%,handle.ilike.%${cleaned}%`
+      );
+    }
+
+    const { data, error } = await req;
+    if (error) {
+      throw new SocialServiceError(error.message, error.code);
+    }
+    return (data ?? []) as OnlineAthlete[];
+  },
+
+  async getFollowingAndFollowers(myId: string): Promise<{
+    following: OnlineAthlete[];
+    followers: OnlineAthlete[];
+    followingIds: string[];
+  }> {
+    const client = getSupabaseClient();
+    if (!client) {
+      return { following: [], followers: [], followingIds: [] };
+    }
+
+    const [followingRes, followersRes] = await Promise.all([
+      client
+        .from('follows')
+        .select('following_id')
+        .eq('follower_id', myId)
+        .limit(100),
+      client
+        .from('follows')
+        .select('follower_id')
+        .eq('following_id', myId)
+        .limit(100),
+    ]);
+
+    if (followingRes.error) {
+      throw new SocialServiceError(
+        followingRes.error.message,
+        followingRes.error.code
+      );
+    }
+    if (followersRes.error) {
+      throw new SocialServiceError(
+        followersRes.error.message,
+        followersRes.error.code
+      );
+    }
+
+    const followingIds = (followingRes.data ?? []).map(
+      (r: { following_id: string }) => r.following_id
+    );
+    const followerIds = (followersRes.data ?? []).map(
+      (r: { follower_id: string }) => r.follower_id
+    );
+
+    const uniqueIds = Array.from(new Set([...followingIds, ...followerIds]));
+    if (uniqueIds.length === 0) {
+      return { following: [], followers: [], followingIds: [] };
+    }
+
+    const { data: profilesData, error: profilesError } = await client
+      .from('athletes')
+      .select('*')
+      .in('id', uniqueIds.slice(0, 150))
+      .limit(150);
+
+    if (profilesError) {
+      throw new SocialServiceError(profilesError.message, profilesError.code);
+    }
+
+    const byId = new Map<string, OnlineAthlete>();
+    for (const a of (profilesData ?? []) as OnlineAthlete[]) {
+      byId.set(a.id, a);
+    }
+
+    const following = followingIds
+      .map((id) => byId.get(id))
+      .filter((a): a is OnlineAthlete => Boolean(a));
+    const followers = followerIds
+      .map((id) => byId.get(id))
+      .filter((a): a is OnlineAthlete => Boolean(a));
+
+    return { following, followers, followingIds };
+  },
+
+  async followAthlete(myId: string, targetId: string): Promise<void> {
+    const client = getSupabaseClient();
+    if (!client || myId === targetId) return;
+
+    const { error } = await client.from('follows').upsert(
+      { follower_id: myId, following_id: targetId },
+      { onConflict: 'follower_id,following_id' }
+    );
+    if (error) throw new Error(error.message);
+  },
+
+  async unfollowAthlete(myId: string, targetId: string): Promise<void> {
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const { error } = await client
+      .from('follows')
+      .delete()
+      .eq('follower_id', myId)
+      .eq('following_id', targetId);
+    if (error) throw new Error(error.message);
+  },
+
+  async getFeedPosts(authorIds: string[]): Promise<SharedPostRecord[]> {
+    const client = getSupabaseClient();
+    if (!client || authorIds.length === 0) return [];
+
+    const { data, error } = await client
+      .from('shared_posts')
+      .select('*')
+      .in('author_id', authorIds.slice(0, 100))
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) throw new SocialServiceError(error.message, error.code);
+    return (data ?? []) as SharedPostRecord[];
+  },
+
+  async publishSharedPost(input: PublishPostInput): Promise<SharedPostRecord | null> {
+    const client = getSupabaseClient();
+    if (!client) return null;
+
+    const basePayload = {
+      author_id: input.author_id,
+      author_name: input.author_name || 'Athlète REPZY',
+      author_handle: normalizeHandleForDb(input.author_handle),
+      post_type: input.post_type,
+      title: input.title || 'Séance REPZY',
+      summary: input.summary ?? '',
+      note: input.note ?? '',
+      metrics_json: input.metrics_json ?? {},
+      attachment_name: input.attachment_name ?? null,
+      attachment_data: input.attachment_data ?? null,
+      respect_count: 0,
+    };
+
+    const fullPayload = {
+      ...basePayload,
+      image_data: input.image_data ?? null,
+    };
+
+    const { data, error } = await client
+      .from('shared_posts')
+      .insert(fullPayload)
+      .select()
+      .single();
+
+    if (!error) {
+      return data as SharedPostRecord;
+    }
+
+    if (isOptionalColumnError(error)) {
+      const retry = await client
+        .from('shared_posts')
+        .insert(basePayload)
+        .select()
+        .single();
+      if (!retry.error) {
+        return retry.data as SharedPostRecord;
+      }
+      throw new SocialServiceError(retry.error.message, retry.error.code);
+    }
+
+    throw new SocialServiceError(error.message, error.code);
+  },
+
+  async getPostsByAuthor(authorId: string): Promise<SharedPostRecord[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    const { data, error } = await client
+      .from('shared_posts')
+      .select('*')
+      .eq('author_id', authorId)
+      .order('created_at', { ascending: false })
+      .limit(30);
+
+    if (error) throw new Error(error.message);
+    return (data ?? []) as SharedPostRecord[];
+  },
+
+  async incrementRespect(postId: string, nextCount: number): Promise<void> {
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const { error } = await client
+      .from('shared_posts')
+      .update({ respect_count: nextCount })
+      .eq('id', postId);
+    if (error) throw new SocialServiceError(error.message, error.code);
+  },
+
+  async deleteOwnPost(postId: string, authorId: string): Promise<void> {
+    const client = getSupabaseClient();
+    if (!client || !postId || !authorId) return;
+
+    const { error } = await client
+      .from('shared_posts')
+      .delete()
+      .eq('id', postId)
+      .eq('author_id', authorId);
+    if (error) throw new SocialServiceError(error.message, error.code);
+  },
+
+  queuePendingPost(input: PublishPostInput): number {
+    const key = 'repzy_pending_online_posts';
+    try {
+      const raw = window.localStorage.getItem(key);
+      const list: PublishPostInput[] = raw ? JSON.parse(raw) : [];
+      const next = [...list, input].slice(-10);
+      window.localStorage.setItem(key, JSON.stringify(next));
+      return next.length;
+    } catch {
+      return 0;
+    }
+  },
+
+  getPendingPostsCount(): number {
+    try {
+      const raw = window.localStorage.getItem('repzy_pending_online_posts');
+      const list: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list.length : 0;
+    } catch {
+      return 0;
+    }
+  },
+
+  async flushPendingPosts(authorId: string): Promise<SharedPostRecord[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+    const key = 'repzy_pending_online_posts';
+    let list: PublishPostInput[] = [];
+    try {
+      const raw = window.localStorage.getItem(key);
+      list = raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(list) || list.length === 0) return [];
+
+    const published: SharedPostRecord[] = [];
+    const remaining: PublishPostInput[] = [];
+
+    for (const item of list) {
+      if (item.author_id !== authorId) {
+        remaining.push(item);
+        continue;
+      }
+      try {
+        const res = await this.publishSharedPost(item);
+        if (res) published.push(res);
+      } catch {
+        remaining.push(item);
+      }
+    }
+
+    try {
+      if (remaining.length === 0) {
+        window.localStorage.removeItem(key);
+      } else {
+        window.localStorage.setItem(key, JSON.stringify(remaining));
+      }
+    } catch {
+      // Ignore storage write errors
+    }
+
+    return published;
+  },
+
+  async fetchUnreadNotifications(
+    myId: string
+  ): Promise<SocialNotificationItem[]> {
+    const client = getSupabaseClient();
+    if (!client || !myId) return [];
+
+    const [{ followers, followingIds }, myPostsRes] = await Promise.all([
+      this.getFollowingAndFollowers(myId),
+      client
+        .from('shared_posts')
+        .select('id, title, respect_count, created_at')
+        .eq('author_id', myId)
+        .order('created_at', { ascending: false })
+        .limit(25),
+    ]);
+
+    const state = readLocalNotifState(myId);
+    const dismissedSet = new Set(state.dismissedFollowIds);
+    const followingSet = new Set(followingIds);
+    const items: SocialNotificationItem[] = [];
+
+    for (const f of followers) {
+      if (!f?.id || dismissedSet.has(f.id)) continue;
+      const safeHandle = formatDisplayHandle(f.handle || f.first_name || 'athlete');
+      if (!safeHandle) continue;
+      items.push({
+        id: `follow:${f.id}`,
+        type: 'follow',
+        actorHandle: safeHandle,
+        actorName: `${f.first_name ?? ''} ${f.last_name ?? ''}`.trim() || 'Athlète REPZY',
+        actor: f,
+        isFollowingBack: followingSet.has(f.id),
+      });
+    }
+
+    const myPosts = (myPostsRes.data ?? []) as Array<{
+      id: string;
+      title: string;
+      respect_count: number;
+    }>;
+
+    for (const post of myPosts) {
+      const current = Number(post.respect_count ?? 0);
+      const seen = Number(state.seenRespectCounts[post.id] ?? 0);
+      if (current > seen) {
+        items.push({
+          id: `respect:${post.id}:${current}`,
+          type: 'respect',
+          actorHandle: '',
+          actorName: post.title,
+          postId: post.id,
+          postTitle: post.title,
+          respectCount: current,
+          respectDelta: current - seen,
+        });
+      }
+    }
+
+    triggerNativeBrowserNotification(myId, items);
+    return items;
+  },
+
+  markNotificationRead(myId: string, item: SocialNotificationItem): void {
+    const state = readLocalNotifState(myId);
+    if (item.type === 'follow' && item.actor?.id) {
+      if (!state.dismissedFollowIds.includes(item.actor.id)) {
+        state.dismissedFollowIds.push(item.actor.id);
+      }
+    } else if (
+      item.type === 'respect' &&
+      item.postId &&
+      typeof item.respectCount === 'number'
+    ) {
+      state.seenRespectCounts[item.postId] = Math.max(
+        state.seenRespectCounts[item.postId] ?? 0,
+        item.respectCount
+      );
+    }
+    writeLocalNotifState(myId, state);
+  },
+
+  markAllNotificationsRead(
+    myId: string,
+    items: SocialNotificationItem[]
+  ): void {
+    const state = readLocalNotifState(myId);
+    for (const item of items) {
+      if (item.type === 'follow' && item.actor?.id) {
+        if (!state.dismissedFollowIds.includes(item.actor.id)) {
+          state.dismissedFollowIds.push(item.actor.id);
+        }
+      } else if (
+        item.type === 'respect' &&
+        item.postId &&
+        typeof item.respectCount === 'number'
+      ) {
+        state.seenRespectCounts[item.postId] = Math.max(
+          state.seenRespectCounts[item.postId] ?? 0,
+          item.respectCount
+        );
+      }
+    }
+    writeLocalNotifState(myId, state);
+  },
+
+  subscribeToSocialNotifications(
+    myId: string,
+    onChange: () => void
+  ): () => void {
+    const client = getSupabaseClient();
+    let channel: ReturnType<SupabaseClient['channel']> | null = null;
+    try {
+      if (client) {
+        channel = client
+          .channel(`repzy-notifs-${myId}`)
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'follows',
+              filter: `following_id=eq.${myId}`,
+            },
+            () => onChange()
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'shared_posts',
+              filter: `author_id=eq.${myId}`,
+            },
+            () => onChange()
+          )
+          .subscribe();
+      }
+    } catch {
+      channel = null;
+    }
+
+    const handleFocusOrOnline = () => onChange();
+    window.addEventListener('focus', handleFocusOrOnline);
+    window.addEventListener('online', handleFocusOrOnline);
+    const intervalId = window.setInterval(onChange, 45_000);
+
+    return () => {
+      window.removeEventListener('focus', handleFocusOrOnline);
+      window.removeEventListener('online', handleFocusOrOnline);
+      window.clearInterval(intervalId);
+      if (channel && client) {
+        try {
+          void client.removeChannel(channel);
+        } catch {
+          // Ignore channel cleanup failure
+        }
+      }
+    };
+  },
+
+  subscribeToFeedPosts(
+    authorIds: string[],
+    onNewPost: () => void
+  ): () => void {
+    const client = getSupabaseClient();
+    if (!client || authorIds.length === 0) return () => {};
+
+    const allowed = new Set(authorIds);
+    let channel: ReturnType<SupabaseClient['channel']> | null = null;
+    try {
+      channel = client
+        .channel(`repzy-feed-${authorIds[0]}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'shared_posts',
+          },
+          (payload) => {
+            const authorId = (payload.new as { author_id?: string } | null)
+              ?.author_id;
+            if (authorId && allowed.has(authorId)) {
+              onNewPost();
+            }
+          }
+        )
+        .subscribe();
+    } catch {
+      channel = null;
+    }
+
+    return () => {
+      if (channel) {
+        try {
+          void client.removeChannel(channel);
+        } catch {
+          // Ignore channel cleanup failure
+        }
+      }
+    };
+  },
+};
+

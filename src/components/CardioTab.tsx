@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   Bike,
+  Camera,
   CheckCircle2,
   Flag,
   Footprints,
@@ -15,6 +16,7 @@ import {
   Play,
   Plus,
   Radio,
+  Share2,
   Volume2,
   X,
 } from 'lucide-react';
@@ -37,10 +39,12 @@ import {
   type CardioRouteCoord,
   type CardioSessionRecord,
 } from '../services/storageService';
+import type { ShareDraftPayload } from './PartnersView';
 
 interface CardioTabProps {
   profile: ProfilUtilisateur;
   onCardioSaved: () => Promise<void>;
+  onShareCardioWithFriends?: (draft: ShareDraftPayload) => void;
 }
 
 type GoalMode = 'libre' | 'distance' | 'duree';
@@ -133,6 +137,7 @@ const IosToggle: React.FC<{
 export const CardioTab: React.FC<CardioTabProps> = ({
   profile,
   onCardioSaved,
+  onShareCardioWithFriends,
 }) => {
   // Configuration de sortie
   const [activity, setActivity] =
@@ -955,7 +960,9 @@ export const CardioTab: React.FC<CardioTabProps> = ({
                 className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-black tracking-wide ${
                   isAutoPaused
                     ? 'bg-[var(--warning)]/15 text-[var(--warning)]'
-                    : 'bg-[var(--accent-soft)] text-[#4EE388]'
+                    : !isPaused
+                      ? 'bg-[var(--accent-soft)] text-[#4EE388] repzy-pulse-glow'
+                      : 'bg-[var(--accent-soft)] text-[#4EE388]'
                 }`}
               >
                 <span
@@ -1149,6 +1156,8 @@ export const CardioTab: React.FC<CardioTabProps> = ({
                   strokeWidth="2.8"
                   strokeLinecap="round"
                   strokeLinejoin="round"
+                  pathLength={1}
+                  className="repzy-svg-draw"
                   points={svgRoutePath.points}
                 />
                 <circle
@@ -1296,11 +1305,11 @@ export const CardioTab: React.FC<CardioTabProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full sm:max-w-md max-h-[85dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-5 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-4 repzy-tab-enter"
+              className="w-full sm:max-w-md max-h-[85dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-5 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-4 animate-repzy-enter"
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#4EE388]">
+                  <span className="repzy-celebrate-badge px-2.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[11px] font-extrabold uppercase tracking-wider text-[#4EE388]">
                     Sortie Enregistrée
                   </span>
                   <h3 id="cardio-summary-title" className="text-xl font-black">
@@ -1373,13 +1382,90 @@ export const CardioTab: React.FC<CardioTabProps> = ({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => setSummaryModal(null)}
-                className="repzy-btn-primary w-full py-3 text-sm cursor-pointer"
-              >
-                Parfait, fermer
-              </button>
+              <div className="space-y-2">
+                {onShareCardioWithFriends && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const c = summaryModal;
+                        const meta = CARDIO_ACTIVITIES[c.activity];
+                        const paceOrSpeed =
+                          c.activity === 'velo_exterieur'
+                            ? `${c.avgSpeedKmh} km/h`
+                            : c.avgPaceFormatted;
+                        setSummaryModal(null);
+                        onShareCardioWithFriends({
+                          postType: 'cardio',
+                          title: `${meta.label} · ${c.distanceKm.toFixed(2)} km`,
+                          summary: `${formatCardioDuration(c.durationSeconds, false)} · ${paceOrSpeed} · ${c.caloriesKcal} kcal`,
+                          dateISO: c.dateISO,
+                          openPhotoStudio: true,
+                          metrics: {
+                            distanceKm: c.distanceKm,
+                            durationLabel: formatCardioDuration(
+                              c.durationSeconds,
+                              false
+                            ),
+                            paceOrSpeed,
+                            routePoints: c.routePoints?.map((p) => ({
+                              lat: p.lat,
+                              lon: p.lon,
+                            })),
+                          },
+                        });
+                      }}
+                      className="w-full py-3.5 rounded-xl bg-[#4EE388] text-black font-extrabold text-sm flex items-center justify-center gap-2 repzy-press cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4" />
+                      📸 Photo Finish avec parcours GPS &amp; stats
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const c = summaryModal;
+                        const meta = CARDIO_ACTIVITIES[c.activity];
+                        const paceOrSpeed =
+                          c.activity === 'velo_exterieur'
+                            ? `${c.avgSpeedKmh} km/h`
+                            : c.avgPaceFormatted;
+                        setSummaryModal(null);
+                        onShareCardioWithFriends({
+                          postType: 'cardio',
+                          title: `${meta.label} · ${c.distanceKm.toFixed(2)} km`,
+                          summary: `${formatCardioDuration(c.durationSeconds, false)} · ${paceOrSpeed} · ${c.caloriesKcal} kcal`,
+                          dateISO: c.dateISO,
+                          metrics: {
+                            distanceKm: c.distanceKm,
+                            durationLabel: formatCardioDuration(
+                              c.durationSeconds,
+                              false
+                            ),
+                            paceOrSpeed,
+                            routePoints: c.routePoints?.map((p) => ({
+                              lat: p.lat,
+                              lon: p.lon,
+                            })),
+                          },
+                        });
+                      }}
+                      className="repzy-btn-secondary w-full py-3 text-sm flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Share2 className="w-4 h-4 text-[var(--accent)]" />
+                      Partager avec mes potes
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setSummaryModal(null)}
+                  className="repzy-btn-secondary w-full py-3 text-sm cursor-pointer"
+                >
+                  Parfait, fermer
+                </button>
+              </div>
             </div>
           </div>,
           document.body
