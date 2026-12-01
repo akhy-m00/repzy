@@ -532,7 +532,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       ] = await Promise.all([
         socialOnlineService.getGlobalFeedPosts(60),
         socialOnlineService.getPostsByAuthor(myId),
-        socialOnlineService.getAllAthletes(100),
+        socialOnlineService.getAllAthletes(200),
         socialOnlineService.searchAthletes('', myId),
         socialOnlineService.fetchUnreadNotifications(myId),
         socialOnlineService.getWeeklyDuels(myId),
@@ -576,6 +576,20 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       void syncAndLoadOnlineData();
     }
   }, [onlineStatus.ready, syncAndLoadOnlineData]);
+
+  // Synchronise automatiquement les vrais chiffres (score, séances, km) dès qu'ils évoluent
+  useEffect(() => {
+    if (!onlineStatus.ready) return;
+    void socialOnlineService
+      .syncMyAthleteProfile(myAthleteRef.current)
+      .catch(() => {});
+  }, [
+    onlineStatus.ready,
+    myWeeklyScore.score,
+    safeWorkouts.length,
+    safeCardioSessions.length,
+    myTotalKm,
+  ]);
 
   // Résolution immédiate de l'ami invité via ?invite=pseudo
   useEffect(() => {
@@ -1333,27 +1347,25 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     onNotify?.(`Lien d’invitation copié : ${inviteUrl}`);
   };
 
-  // Classement général hebdomadaire (tous les athlètes inscrits sur REPZY, Top 50)
+  // Classement général hebdomadaire (100 % des athlètes inscrits sur REPZY)
   const leaderboard = useMemo(() => {
     const map = new Map<string, OnlineAthlete>();
     map.set(myAthlete.id, myAthlete);
     for (const a of allAthletes) {
-      if (a?.id) map.set(a.id, a);
+      if (a?.id && a.id !== myAthlete.id) map.set(a.id, a);
     }
     for (const f of following) {
-      if (f?.id) map.set(f.id, f);
+      if (f?.id && !map.has(f.id)) map.set(f.id, f);
     }
-    return Array.from(map.values())
-      .sort((a, b) => {
-        if ((b.weekly_score ?? 0) !== (a.weekly_score ?? 0)) {
-          return (b.weekly_score ?? 0) - (a.weekly_score ?? 0);
-        }
-        if ((b.total_workouts ?? 0) !== (a.total_workouts ?? 0)) {
-          return (b.total_workouts ?? 0) - (a.total_workouts ?? 0);
-        }
-        return (b.total_km ?? 0) - (a.total_km ?? 0);
-      })
-      .slice(0, 50);
+    return Array.from(map.values()).sort((a, b) => {
+      if ((b.weekly_score ?? 0) !== (a.weekly_score ?? 0)) {
+        return (b.weekly_score ?? 0) - (a.weekly_score ?? 0);
+      }
+      if ((b.total_workouts ?? 0) !== (a.total_workouts ?? 0)) {
+        return (b.total_workouts ?? 0) - (a.total_workouts ?? 0);
+      }
+      return (Number(b.total_km) || 0) - (Number(a.total_km) || 0);
+    });
   }, [myAthlete, allAthletes, following]);
 
   // Fil filtré : Tous (global par défaut) ou Abonnements uniquement
@@ -1622,14 +1634,36 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                     const isMe = athlete.id === myId;
                     const isFollowing = followingIds.has(athlete.id);
                     const justFollowed = justFollowedIds.has(athlete.id);
+                    const podiumRowClass =
+                      idx === 0
+                        ? 'border-amber-400/55 bg-amber-400/[0.08]'
+                        : idx === 1
+                          ? 'border-zinc-300/45 bg-zinc-300/[0.06]'
+                          : idx === 2
+                            ? 'border-amber-600/55 bg-amber-700/[0.08]'
+                            : isMe
+                              ? 'bg-[var(--accent-soft)] border-[var(--accent)]/45'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent)]/50';
+                    const rankBadgeClass =
+                      idx === 0
+                        ? 'bg-amber-400/20 border border-amber-400/60 text-base'
+                        : idx === 1
+                          ? 'bg-zinc-300/15 border border-zinc-300/50 text-base'
+                          : idx === 2
+                            ? 'bg-amber-700/25 border border-amber-600/60 text-base'
+                            : 'bg-[var(--bg-main)] text-[var(--text-secondary)] border border-[var(--border-subtle)] text-xs font-black';
+                    const rankLabel =
+                      idx === 0
+                        ? '🥇'
+                        : idx === 1
+                          ? '🥈'
+                          : idx === 2
+                            ? '🥉'
+                            : `#${idx + 1}`;
                     return (
                       <div
                         key={athlete.id}
-                        className={`p-3 rounded-xl border flex items-center justify-between gap-2 animate-repzy-enter stagger-${Math.min(5, idx + 1)} ${
-                          isMe
-                            ? 'bg-[var(--accent-soft)] border-[var(--accent)]/45'
-                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent)]/50'
-                        }`}
+                        className={`p-3 rounded-xl border flex items-center justify-between gap-2 animate-repzy-enter stagger-${Math.min(5, idx + 1)} ${podiumRowClass}`}
                       >
                         <button
                           type="button"
@@ -1637,19 +1671,16 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                           className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
                         >
                           <span
-                            className={`w-7 h-7 rounded-lg text-xs font-black flex items-center justify-center shrink-0 ${
-                              idx === 0
-                                ? 'bg-[#4EE388] text-black'
-                                : 'bg-[var(--bg-main)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
-                            }`}
+                            aria-label={`Rang ${idx + 1}`}
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${rankBadgeClass}`}
                           >
-                            #{idx + 1}
+                            {rankLabel}
                           </span>
                           <AthleteAvatar
                             firstName={athlete.first_name}
                             lastName={athlete.last_name}
                             avatarData={athlete.avatar_data}
-                            sizeClass="w-8 h-8 text-[11px]"
+                            sizeClass="w-9 h-9 text-[11px]"
                           />
                           <div className="min-w-0">
                             <p className="text-xs sm:text-sm font-extrabold truncate">
@@ -1661,7 +1692,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                               )}
                             </p>
                             <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                              <span className="text-[var(--accent)] font-semibold">
+                              <span className="text-[#4EE388] font-semibold">
                                 {formatDisplayHandle(athlete.handle)}
                               </span>{' '}
                               · {athlete.total_workouts} séances ·{' '}
@@ -1671,15 +1702,19 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                         </button>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          {!isMe && !isFollowing && (
+                          {!isMe && (
                             <button
                               type="button"
                               onClick={() => void handleToggleFollow(athlete)}
-                              className={`px-2.5 py-1.5 rounded-lg bg-[#4EE388] text-black text-[10px] font-black repzy-press cursor-pointer whitespace-nowrap ${
+                              className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black repzy-press cursor-pointer whitespace-nowrap ${
                                 justFollowed ? 'repzy-set-checked' : ''
+                              } ${
+                                isFollowing
+                                  ? 'bg-[var(--bg-main)] border border-[#4EE388]/60 text-[#4EE388]'
+                                  : 'bg-[#4EE388] text-black'
                               }`}
                             >
-                              + S’abonner
+                              {isFollowing ? 'Abonné ✓' : '+ S’abonner'}
                             </button>
                           )}
                           <span className="text-base font-black text-[var(--accent)]">

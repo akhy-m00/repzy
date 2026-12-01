@@ -950,19 +950,31 @@ export const socialOnlineService = {
     return (data ?? []) as SharedPostRecord[];
   },
 
-  async getAllAthletes(limit = 100): Promise<OnlineAthlete[]> {
+  async getAllAthletes(limit = 200): Promise<OnlineAthlete[]> {
     const client = getSupabaseClient();
     if (!client) return [];
+
+    const sortAthletes = (list: OnlineAthlete[]) =>
+      list.sort((a, b) => {
+        if ((b.weekly_score ?? 0) !== (a.weekly_score ?? 0)) {
+          return (b.weekly_score ?? 0) - (a.weekly_score ?? 0);
+        }
+        if ((b.total_workouts ?? 0) !== (a.total_workouts ?? 0)) {
+          return (b.total_workouts ?? 0) - (a.total_workouts ?? 0);
+        }
+        return (Number(b.total_km) || 0) - (Number(a.total_km) || 0);
+      });
 
     const { data, error } = await client
       .from('athletes')
       .select('*')
       .order('weekly_score', { ascending: false })
       .order('total_workouts', { ascending: false })
+      .order('total_km', { ascending: false })
       .limit(limit);
 
     if (!error) {
-      return (data ?? []) as OnlineAthlete[];
+      return sortAthletes((data ?? []) as OnlineAthlete[]);
     }
 
     const fallback = await client
@@ -970,12 +982,7 @@ export const socialOnlineService = {
       .select('*')
       .order('id', { ascending: false })
       .limit(limit);
-    return ((fallback.data ?? []) as OnlineAthlete[]).sort((a, b) => {
-      if ((b.weekly_score ?? 0) !== (a.weekly_score ?? 0)) {
-        return (b.weekly_score ?? 0) - (a.weekly_score ?? 0);
-      }
-      return (b.total_workouts ?? 0) - (a.total_workouts ?? 0);
-    });
+    return sortAthletes((fallback.data ?? []) as OnlineAthlete[]);
   },
 
   async getAthleteSocialCounts(

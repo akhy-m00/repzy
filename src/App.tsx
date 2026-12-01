@@ -18,7 +18,7 @@ import {
   type EntreePesee,
   type ProfilUtilisateur,
 } from './lib/fitnessEngine';
-import { getMondayISO } from './lib/weeklyReportEngine';
+import { calculateWeeklyScore, getMondayISO } from './lib/weeklyReportEngine';
 import type { JourProgramme, ProgrammeAdapte } from './lib/programGenerator';
 import {
   createDefaultProfile,
@@ -551,6 +551,67 @@ export default function App() {
     mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const syncLiveStatsToSocial = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    try {
+      const [latestProfile, latestWorkouts, latestCardio, latestPlanned] =
+        await Promise.all([
+          storageService.getProfile(),
+          storageService.getWorkouts(),
+          storageService.getCardioSessions(),
+          storageService.getPlannedSessions(),
+        ]);
+      if (!latestProfile) return;
+
+      const {
+        buildAthleteHandle,
+        formatCustomHandle,
+        resolveAthleteNames,
+        resolveAthleteOnlineId,
+        socialOnlineService,
+      } = await import('./services/socialOnlineService');
+
+      const myId = resolveAthleteOnlineId(latestProfile);
+      const { firstName, lastName } = resolveAthleteNames(latestProfile);
+      const handle =
+        latestProfile.socialHandle && latestProfile.socialHandle.trim().length > 1
+          ? formatCustomHandle(latestProfile.socialHandle)
+          : buildAthleteHandle(firstName, lastName, myId);
+      const monday = getMondayISO(new Date().toISOString().slice(0, 10));
+      const weekly = calculateWeeklyScore({
+        weekStartISO: monday,
+        workouts: latestWorkouts,
+        cardioSessions: latestCardio,
+        plannedSessions: latestPlanned,
+      });
+      const totalKm =
+        Math.round(
+          latestCardio.reduce((sum, c) => sum + (Number(c?.distanceKm) || 0), 0) *
+            100
+        ) / 100;
+
+      await socialOnlineService.syncMyAthleteProfile({
+        id: myId,
+        first_name: firstName,
+        last_name: lastName,
+        handle,
+        morphology: latestProfile.morphologie || 'ectomorphe',
+        weekly_score: weekly.score,
+        total_workouts: latestWorkouts.length + latestCardio.length,
+        total_km: totalKm,
+        bio: latestProfile.socialBio ?? '',
+        avatar_data: latestProfile.avatarDataUrl ?? null,
+      });
+    } catch {
+      // Synchro silencieuse en arrière-plan
+    }
+  }, []);
+
+  const handleActivitySavedAndSync = useCallback(async () => {
+    await refreshAll(true);
+    void syncLiveStatsToSocial();
+  }, [refreshAll, syncLiveStatsToSocial]);
+
   const handleOpenShareWithFriends = (draft: ShareDraftPayload) => {
     setShareDraft(draft);
     setPartnersOpen(true);
@@ -1030,13 +1091,13 @@ export default function App() {
                       setActivePlannedSession(null)
                     }
                     onClearActiveProgramDay={() => setActiveProgramDay(null)}
-                    onWorkoutSaved={() => refreshAll(true)}
+                    onWorkoutSaved={handleActivitySavedAndSync}
                     onShareWorkoutWithFriends={handleOpenShareWithFriends}
                   />
                 ) : (
                   <CardioTab
                     profile={profile}
-                    onCardioSaved={() => refreshAll(true)}
+                    onCardioSaved={handleActivitySavedAndSync}
                     onShareCardioWithFriends={handleOpenShareWithFriends}
                   />
                 )}
