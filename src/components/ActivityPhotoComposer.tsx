@@ -132,12 +132,14 @@ function extractNormalizedRoute(
 
 function buildDisplayStats(activity: ActivityPhotoData): {
   isCardio: boolean;
+  isVerified: boolean;
   primaryLabel: string;
   primaryValue: string;
   secondaryStats: Array<{ label: string; value: string }>;
   subtitle: string;
 } {
   const isCardio = activity.postType === 'cardio';
+  const isVerified = Boolean(activity.metrics.verified);
   if (isCardio) {
     const dist =
       activity.metrics.distanceKm !== undefined
@@ -147,6 +149,7 @@ function buildDisplayStats(activity: ActivityPhotoData): {
     const pace = activity.metrics.paceOrSpeed || '--:-- /km';
     return {
       isCardio: true,
+      isVerified,
       primaryLabel: 'DISTANCE',
       primaryValue: dist,
       secondaryStats: [
@@ -157,28 +160,35 @@ function buildDisplayStats(activity: ActivityPhotoData): {
     };
   }
 
-  const vol =
-    activity.metrics.volumeKg !== undefined
+  const totalReps = activity.metrics.totalReps;
+  const hasReps = typeof totalReps === 'number' && totalReps > 0;
+  const primaryLabel = hasReps ? 'TOTAL RÉPÉTITIONS' : 'VOLUME';
+  const primaryValue = hasReps
+    ? `${totalReps.toLocaleString('fr-FR')} REPS`
+    : activity.metrics.volumeKg !== undefined
       ? `${activity.metrics.volumeKg.toLocaleString('fr-FR')} kg`
       : activity.title;
-  const sets =
-    activity.metrics.setsCount !== undefined
-      ? `${activity.metrics.setsCount} séries`
-      : activity.summary || 'Séance validée';
-  const dur = activity.metrics.durationLabel || '45 min';
-  const muscles = activity.metrics.musclesWorked?.length
-    ? activity.metrics.musclesWorked.slice(0, 3).join(' · ')
-    : activity.title;
+
+  const exCount = activity.metrics.exercisesCount;
+  const setsCount = activity.metrics.setsCount;
+  const exSummary =
+    exCount !== undefined && setsCount !== undefined
+      ? `${exCount} exo${exCount > 1 ? 's' : ''} · ${setsCount} sér.`
+      : setsCount !== undefined
+        ? `${setsCount} séries`
+        : activity.summary || 'Séance validée';
+  const dur = activity.metrics.durationLabel || '00:00';
 
   return {
     isCardio: false,
-    primaryLabel: 'VOLUME',
-    primaryValue: vol,
+    isVerified,
+    primaryLabel,
+    primaryValue,
     secondaryStats: [
-      { label: 'SÉRIES', value: sets },
-      { label: 'DURÉE', value: dur },
+      { label: 'EXERCICES', value: exSummary },
+      { label: 'CHRONO', value: dur },
     ],
-    subtitle: `${muscles} · ${activity.handle}`,
+    subtitle: `${activity.handle} · ${activity.dateISO}`,
   };
 }
 
@@ -205,8 +215,14 @@ function drawRepzyCanvasLogo(
   ctx.save();
   ctx.scale(scale, scale);
   ctx.fillStyle = '#4EE388';
-  for (const d of REPZY_LOGO_PATHS) {
-    ctx.fill(new Path2D(d));
+  if (typeof Path2D === 'function') {
+    for (const d of REPZY_LOGO_PATHS) {
+      try {
+        ctx.fill(new Path2D(d));
+      } catch {
+        // Ignore unsupported SVG path syntax
+      }
+    }
   }
   ctx.restore();
 
@@ -345,9 +361,49 @@ function renderFinalCanvas(
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = isWhite ? Math.round(w * 0.003) : 0;
 
-  // Ligne supérieure : Logo [R]EPZY + handle/date
+  // Ligne supérieure : Logo [R]EPZY + badge VÉRIFIÉ éventuel + handle/date
   const logoH = Math.round(w * 0.042);
   drawRepzyCanvasLogo(ctx, left, top, logoH, mainTextColor);
+
+  if (stats.isVerified) {
+    const badgeFontSize = Math.round(w * 0.018);
+    const badgeText = '✓ VÉRIFIÉ';
+    ctx.save();
+    ctx.shadowColor = 'transparent';
+    ctx.font = `900 ${badgeFontSize}px "Inter", sans-serif`;
+    const badgeTextW = ctx.measureText(badgeText).width;
+    const badgePadX = Math.round(w * 0.012);
+    const badgeW = badgeTextW + badgePadX * 2;
+    const badgeH = Math.round(logoH * 0.78);
+    const badgeX = left + Math.round(logoH * 3.85);
+    const badgeY = top + Math.round((logoH - badgeH) / 2);
+    const r = Math.round(badgeH / 2);
+
+    ctx.fillStyle = '#4EE388';
+    ctx.beginPath();
+    ctx.moveTo(badgeX + r, badgeY);
+    ctx.lineTo(badgeX + badgeW - r, badgeY);
+    ctx.quadraticCurveTo(badgeX + badgeW, badgeY, badgeX + badgeW, badgeY + r);
+    ctx.lineTo(badgeX + badgeW, badgeY + badgeH - r);
+    ctx.quadraticCurveTo(
+      badgeX + badgeW,
+      badgeY + badgeH,
+      badgeX + badgeW - r,
+      badgeY + badgeH
+    );
+    ctx.lineTo(badgeX + r, badgeY + badgeH);
+    ctx.quadraticCurveTo(badgeX, badgeY + badgeH, badgeX, badgeY + badgeH - r);
+    ctx.lineTo(badgeX, badgeY + r);
+    ctx.quadraticCurveTo(badgeX, badgeY, badgeX + r, badgeY);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY + badgeH / 2 + 0.5);
+    ctx.restore();
+  }
 
   ctx.fillStyle = subTextColor;
   ctx.font = `700 ${Math.round(w * 0.023)}px "Inter", sans-serif`;
@@ -538,13 +594,18 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
 
   const buildExportImage = (): string | null => {
     if (!sourceImg || !canvasRef.current) return null;
-    return renderFinalCanvas(
-      canvasRef.current,
-      sourceImg,
-      activity,
-      overlayPos,
-      textTone
-    );
+    try {
+      const rendered = renderFinalCanvas(
+        canvasRef.current,
+        sourceImg,
+        activity,
+        overlayPos,
+        textTone
+      );
+      return rendered || null;
+    } catch {
+      return null;
+    }
   };
 
   const persistOfflineCopy = async (dataUrl: string): Promise<boolean> => {
@@ -779,6 +840,11 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
                     >
                       EPZY
                     </span>
+                    {displayStats.isVerified && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-[#4EE388] text-black text-[9px] sm:text-[10px] font-black tracking-wide uppercase leading-none">
+                        ✓ VÉRIFIÉ
+                      </span>
+                    )}
                   </div>
                   <span
                     style={{

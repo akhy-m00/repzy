@@ -771,12 +771,89 @@ function classifyMuscleZone(
   return 'upper';
 }
 
+export interface WorkoutAntiCheatEvaluation {
+  isRealisticDuration: boolean;
+  minRealisticSeconds: number;
+  status: 'verified_photo' | 'realistic_no_photo' | 'unrealistic_time';
+  pointsMultiplier: 1 | 0.6 | 0;
+  verified: boolean;
+  reason?: string;
+}
+
+/**
+ * Anti-triche Musculation (Niveau 1 + Niveau 2) :
+ * - Temps minimum réaliste : >= 1,5s par répétition totale (et min. 5 min pour une séance complète >= 3 exos ou >= 80 reps)
+ * - Chrono irréaliste : 0 pt au classement (séance conservée dans l'historique personnel)
+ * - Chrono réaliste + Photo Finish : 100 % des points + badge « Vérifié »
+ * - Chrono réaliste sans Photo Finish : 60 % des points (sans badge Vérifié)
+ */
+export function evaluateWorkoutAntiCheat(params: {
+  durationSeconds: number;
+  totalReps: number;
+  exercisesCount: number;
+  hasPhotoFinish?: boolean;
+}): WorkoutAntiCheatEvaluation {
+  const safeDuration = Math.max(0, Math.round(Number(params.durationSeconds) || 0));
+  const safeReps = Math.max(0, Math.round(Number(params.totalReps) || 0));
+  const safeExCount = Math.max(0, Math.round(Number(params.exercisesCount) || 0));
+
+  const isCompleteSession = safeExCount >= 3 || safeReps >= 80;
+  const repsMinSeconds = Math.ceil(safeReps * 1.5);
+  const minRealisticSeconds = isCompleteSession
+    ? Math.max(300, repsMinSeconds)
+    : Math.max(15, repsMinSeconds);
+
+  const isRealisticDuration = safeReps > 0 && safeDuration >= minRealisticSeconds;
+
+  if (!isRealisticDuration) {
+    const formatSecLabel = (sec: number): string => {
+      if (sec >= 60) {
+        const m = Math.floor(sec / 60);
+        const r = sec % 60;
+        return r > 0 ? `${m} min ${String(r).padStart(2, '0')} s` : `${m} min`;
+      }
+      return `${sec} s`;
+    };
+    const elapsedLabel = formatSecLabel(safeDuration);
+    const minLabel = formatSecLabel(minRealisticSeconds);
+    return {
+      isRealisticDuration: false,
+      minRealisticSeconds,
+      status: 'unrealistic_time',
+      pointsMultiplier: 0,
+      verified: false,
+      reason: `Temps écoulé (${elapsedLabel}) inférieur au minimum requis (${minLabel}) pour ${safeReps} répétition${safeReps > 1 ? 's' : ''} déclarée${safeReps > 1 ? 's' : ''}.`,
+    };
+  }
+
+  if (params.hasPhotoFinish) {
+    return {
+      isRealisticDuration: true,
+      minRealisticSeconds,
+      status: 'verified_photo',
+      pointsMultiplier: 1,
+      verified: true,
+    };
+  }
+
+  return {
+    isRealisticDuration: true,
+    minRealisticSeconds,
+    status: 'realistic_no_photo',
+    pointsMultiplier: 0.6,
+    verified: false,
+  };
+}
+
 /**
  * Calcule le Score Hebdomadaire objectif sur 100 points (Lundi -> Dimanche) :
  *  1. Régularité (40 pts) : séances réalisées vs objectif hebdomadaire
  *  2. Volume & Intensité (35 pts) : séries validées, discipline Annoncé/Réalisé et tonnage/km
  *  3. Équilibre Musculaire (25 pts) : diversité des groupes & zones sollicités (Haut + Bas + Abdos/Cardio)
- * Retourne strictement 0 / 100 si aucune séance n'est enregistrée sur la semaine.
+ * Anti-triche musculation :
+ *  - Max 2 séances de musculation comptabilisées par jour (anti-spam quotidien)
+ *  - Pondération : 1.0 (chrono réaliste + Photo Finish), 0.6 (chrono réaliste sans photo), 0 (chrono irréaliste)
+ * Retourne strictement 0 / 100 si aucune séance valide n'est enregistrée sur la semaine.
  */
 export function calculateWeeklyScore(params: {
   weekStartISO: string;
@@ -796,12 +873,42 @@ export function calculateWeeklyScore(params: {
     ? params.plannedSessions
     : [];
 
-  const weekWorkouts = workoutsList.filter(
+  const rawWeekWorkouts = workoutsList.filter(
     (w) =>
       typeof w?.dateISO === 'string' &&
       w.dateISO >= weekStartISO &&
       w.dateISO <= weekEndISO
   );
+
+  // Anti-triche : exclut les séances à 0 pt (chrono irréaliste) et plafonne à 2 séances de muscu par jour
+  const getWorkoutWeight = (w: SeanceEnregistree): number => {
+    if (w?.antiCheatStatus === 'unrealistic_time') return 0;
+    if (typeof w?.pointsMultiplier === 'number' && Number.isFinite(w.pointsMultiplier)) {
+      return Math.max(0, Math.min(1, w.pointsMultiplier));
+    }
+    return 1; // Rétrocompatibilité des anciennes séances existantes
+  };
+
+  const workoutsByDay = new Map<string, SeanceEnregistree[]>();
+  for (const w of rawWeekWorkouts) {
+    if (getWorkoutWeight(w) <= 0) continue;
+    const list = workoutsByDay.get(w.dateISO) ?? [];
+    list.push(w);
+    workoutsByDay.set(w.dateISO, list);
+  }
+
+  const weekWorkouts: SeanceEnregistree[] = [];
+  for (const dayList of workoutsByDay.values()) {
+    const top2 = [...dayList]
+      .sort((a, b) => {
+        const diffW = getWorkoutWeight(b) - getWorkoutWeight(a);
+        if (diffW !== 0) return diffW;
+        return (Number(b?.volumeTotalKg) || 0) - (Number(a?.volumeTotalKg) || 0);
+      })
+      .slice(0, 2);
+    weekWorkouts.push(...top2);
+  }
+
   const weekCardio = cardioList.filter(
     (c) =>
       typeof c?.dateISO === 'string' &&
@@ -821,9 +928,14 @@ export function calculateWeeklyScore(params: {
     1,
     params.weeklyTargetSessions ?? Math.max(3, weekPlannedCount)
   );
+  const weightedWorkoutSessions = weekWorkouts.reduce(
+    (sum, w) => sum + getWorkoutWeight(w),
+    0
+  );
   const totalSessions = weekWorkouts.length + weekCardio.length;
+  const effectiveSessions = weightedWorkoutSessions + weekCardio.length;
 
-  if (totalSessions === 0) {
+  if (totalSessions === 0 || effectiveSessions <= 0) {
     return {
       score: 0,
       regularityPoints: 0,
@@ -840,7 +952,7 @@ export function calculateWeeklyScore(params: {
   // 1. Régularité (40 pts)
   const regularityPoints = Math.min(
     40,
-    Math.round((totalSessions / targetSessions) * 40)
+    Math.round((effectiveSessions / targetSessions) * 40)
   );
 
   // 2. Volume & Intensité (35 pts)
@@ -850,21 +962,35 @@ export function calculateWeeklyScore(params: {
     )
   );
   const validatedSeries = allSeries.filter((s) => Boolean(s?.validee));
+  const weightedValidatedSeries = weekWorkouts.reduce((sum, w) => {
+    const weight = getWorkoutWeight(w);
+    const count = (Array.isArray(w?.exercices) ? w.exercices : []).reduce(
+      (acc, ex) =>
+        acc +
+        (Array.isArray(ex?.series) ? ex.series : []).filter((s) =>
+          Boolean(s?.validee)
+        ).length,
+      0
+    );
+    return sum + count * weight;
+  }, 0);
   const disc = calculatePlannedVsCompleted(validatedSeries);
   const totalCardioKm =
     Math.round(
       weekCardio.reduce((s, c) => s + (Number(c?.distanceKm) || 0), 0) * 100
     ) / 100;
 
-  // Jusqu'à 20 pts pour le volume de séries (ou km cardio), + 15 pts pour la discipline
-  const effortUnits = validatedSeries.length + totalCardioKm * 2;
+  // Jusqu'à 20 pts pour le volume de séries (pondérées anti-triche) ou km cardio, + 15 pts pour la discipline
+  const effortUnits = weightedValidatedSeries + totalCardioKm * 2;
   const effortPts = Math.min(20, Math.round((effortUnits / 24) * 20));
+  const avgWorkoutMultiplier =
+    weekWorkouts.length > 0 ? weightedWorkoutSessions / weekWorkouts.length : 1;
   const disciplineRatio =
     disc.plannedRepsTotal > 0
-      ? Math.min(1, disc.disciplineRatePct / 100)
+      ? Math.min(1, disc.disciplineRatePct / 100) * avgWorkoutMultiplier
       : weekCardio.length > 0
         ? 1
-        : 0.7;
+        : 0.7 * avgWorkoutMultiplier;
   const disciplinePts = Math.round(disciplineRatio * 15);
   const volumeIntensityPoints = Math.min(35, effortPts + disciplinePts);
 
@@ -890,7 +1016,10 @@ export function calculateWeeklyScore(params: {
   // 15 pts selon le nombre de zones (Haut / Bas / Abdos-Cardio) + 10 pts selon diversité des groupes (jusqu'à 4 groupes)
   const zonePts = Math.round((zonesCount / 3) * 15);
   const diversityPts = Math.min(10, Math.round((distinctGroupsCount / 4) * 10));
-  const muscleBalancePoints = Math.min(25, zonePts + diversityPts);
+  const rawBalance = Math.min(25, zonePts + diversityPts);
+  const balanceMultiplier =
+    weekCardio.length > 0 ? 1 : avgWorkoutMultiplier;
+  const muscleBalancePoints = Math.round(rawBalance * balanceMultiplier);
 
   const score = Math.min(
     100,

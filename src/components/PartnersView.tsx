@@ -17,6 +17,8 @@ import {
   Search,
   Send,
   Share2,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Swords,
   Trash2,
@@ -64,6 +66,7 @@ import { ActivityPhotoComposer } from './ActivityPhotoComposer';
 import { AvatarCropperModal } from './AvatarCropperModal';
 
 export interface ShareDraftPayload {
+  workoutId?: number;
   postType: SharedPostType;
   title: string;
   summary: string;
@@ -87,6 +90,8 @@ interface PartnersViewProps {
   onClearInviteHandle?: () => void;
   onClearPrefillShare?: () => void;
   onSaveProfile?: (next: ProfilUtilisateur) => Promise<void>;
+  onWorkoutVerified?: () => Promise<void>;
+  onAccountDeleted?: () => Promise<void>;
   onNotificationsChanged?: (count: number) => void;
   onClose: () => void;
   onNotify?: (msg: string) => void;
@@ -131,6 +136,8 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   onClearInviteHandle,
   onClearPrefillShare,
   onSaveProfile,
+  onWorkoutVerified,
+  onAccountDeleted,
   onNotificationsChanged,
   onClose,
   onNotify,
@@ -195,6 +202,23 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     null
   );
   const [loadingInvitedAthlete, setLoadingInvitedAthlete] = useState(false);
+
+  // Suppression définitive du compte sécurisée par Code PIN (4 cases OTP)
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [deletePinDigits, setDeletePinDigits] = useState<
+    [string, string, string, string]
+  >(['', '', '', '']);
+  const [deletePinError, setDeletePinError] = useState<string | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const deletePinRefs = useRef<Array<HTMLInputElement | null>>([
+    null,
+    null,
+    null,
+    null,
+  ]);
+  const [selectedWorkoutId, setSelectedWorkoutId] = useState<number | undefined>(
+    prefillShare?.workoutId
+  );
 
   // Modales natives & rognage circulaire
   const [cropperSource, setCropperSource] = useState<string | null>(null);
@@ -483,6 +507,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     if (prefillShare) {
       setSubTab('share');
       setSelectedSourceKey('prefill');
+      setSelectedWorkoutId(prefillShare.workoutId);
       setPostType(prefillShare.postType);
       setPostTitle(prefillShare.title);
       setPostSummary(prefillShare.summary);
@@ -511,12 +536,16 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         // Ignore transient profile sync error here; explicit errors appear on manual save
       }
 
-      const flushed = await socialOnlineService.flushPendingPosts(myId);
+      const flushed = await socialOnlineService
+        .flushPendingPosts(myId)
+        .catch(() => [] as SharedPostRecord[]);
       const {
         following: loadedFollowing,
         followers: loadedFollowers,
         followingIds: ids,
-      } = await socialOnlineService.getFollowingAndFollowers(myId);
+      } = await socialOnlineService
+        .getFollowingAndFollowers(myId)
+        .catch(() => ({ following: [], followers: [], followingIds: [] }));
 
       setFollowing(loadedFollowing);
       setFollowers(loadedFollowers);
@@ -530,12 +559,12 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         unreadNotifs,
         loadedDuels,
       ] = await Promise.all([
-        socialOnlineService.getGlobalFeedPosts(60),
-        socialOnlineService.getPostsByAuthor(myId),
-        socialOnlineService.getAllAthletes(200),
-        socialOnlineService.searchAthletes('', myId),
-        socialOnlineService.fetchUnreadNotifications(myId),
-        socialOnlineService.getWeeklyDuels(myId),
+        socialOnlineService.getGlobalFeedPosts(60).catch(() => []),
+        socialOnlineService.getPostsByAuthor(myId).catch(() => []),
+        socialOnlineService.getAllAthletes(200).catch(() => []),
+        socialOnlineService.searchAthletes('', myId).catch(() => []),
+        socialOnlineService.fetchUnreadNotifications(myId).catch(() => []),
+        socialOnlineService.getWeeklyDuels(myId).catch(() => []),
       ]);
 
       setFeedPosts(globalPosts);
@@ -560,12 +589,17 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
         );
       }
 
-      setSearchResults(initialAthletes);
+      setSearchResults(
+        initialAthletes.length > 0
+          ? initialAthletes
+          : directoryAthletes.filter((a) => a.id !== myId)
+      );
       setSearchError(null);
       setNotifications(unreadNotifs);
       onNotificationsChanged?.(unreadNotifs.length);
-    } catch (err) {
-      setErrorNotice(formatSocialError(err));
+    } catch {
+      // Fallback silencieux : jamais de bandeau rouge bloquant en production
+      setErrorNotice(null);
     } finally {
       setLoading(false);
     }
@@ -645,16 +679,29 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     });
   }, [onlineStatus.ready]);
 
-  // Recherche instantanée de potes + athlètes récemment inscrits par défaut
+  // Recherche instantanée de potes + athlètes récemment inscrits par défaut (fallback mémoire silencieux)
   useEffect(() => {
     if (subTab !== 'friends') return;
+    setSearchError(null);
+
+    const filterLocalFallback = () => {
+      const q = searchQuery.replace(/^@+/, '').trim().toLowerCase();
+      const base = allAthletes.filter((a) => a && a.id !== myId);
+      if (!q) return base;
+      return base.filter(
+        (a) =>
+          (a.handle ?? '').toLowerCase().includes(q) ||
+          (a.first_name ?? '').toLowerCase().includes(q) ||
+          (a.last_name ?? '').toLowerCase().includes(q)
+      );
+    };
+
     if (!onlineStatus.isOnline) {
-      setSearchError('[OFFLINE] Appareil hors-ligne. Connecte-toi à internet pour rechercher tes potes.');
+      setSearchResults(filterLocalFallback());
       return;
     }
 
     let active = true;
-    setSearchError(null);
     const delay = searchQuery.trim().length === 0 ? 0 : 140;
     const timer = window.setTimeout(async () => {
       setSearching(true);
@@ -664,9 +711,11 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           setSearchResults(res);
           setSearchError(null);
         }
-      } catch (err) {
+      } catch {
+        // Fallback silencieux sur le cache mémoire local (zéro bandeau rouge bloquant)
         if (active) {
-          setSearchError(formatSocialError(err));
+          setSearchResults(filterLocalFallback());
+          setSearchError(null);
         }
       } finally {
         if (active) setSearching(false);
@@ -684,6 +733,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     subTab,
     myId,
     searchRetryTick,
+    allAthletes,
   ]);
 
   // Mise à jour en direct si un pote crée son profil pendant que l'onglet Potes est ouvert
@@ -848,6 +898,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const handleSelectLocalActivity = (value: string) => {
     setSelectedSourceKey(value);
     if (value === 'prefill' && prefillShare) {
+      setSelectedWorkoutId(prefillShare.workoutId);
       setPostType(prefillShare.postType);
       setPostTitle(prefillShare.title);
       setPostSummary(prefillShare.summary);
@@ -858,6 +909,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       return;
     }
     if (value === 'note') {
+      setSelectedWorkoutId(undefined);
       setPostType('note');
       setPostTitle('');
       setPostSummary('');
@@ -869,6 +921,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       const idx = Number(value.slice(2));
       const w = safeWorkouts[idx];
       if (!w) return;
+      setSelectedWorkoutId(w.id);
       const exList = Array.isArray(w.exercices) ? w.exercices : [];
       const setsCount = exList.reduce(
         (acc, ex) =>
@@ -877,25 +930,48 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
             .length,
         0
       );
+      const totalReps =
+        typeof w.totalReps === 'number'
+          ? w.totalReps
+          : exList.reduce(
+              (acc, ex) =>
+                acc +
+                (Array.isArray(ex?.series) ? ex.series : []).reduce(
+                  (sAcc, s) =>
+                    sAcc + (s?.validee ? Number(s?.completedReps) || 0 : 0),
+                  0
+                ),
+              0
+            );
       const volKg = Number(w.volumeTotalKg) || 0;
-      const durMin = Number(w.dureeMinutes) || 0;
+      const durSec = Number(w.durationSeconds) || (Number(w.dureeMinutes) || 0) * 60;
+      const durMin = Number(w.dureeMinutes) || Math.max(1, Math.round(durSec / 60));
+      const durLabel =
+        durSec > 0
+          ? `${String(Math.floor(durSec / 60)).padStart(2, '0')}:${String(durSec % 60).padStart(2, '0')}`
+          : `${durMin} min`;
+      const isRealistic = w.antiCheatStatus !== 'unrealistic_time';
       setPostType('workout');
       setPostTitle(w.programmeNom || 'Séance Musculation');
       setPostDateISO(w.dateISO || new Date().toISOString().slice(0, 10));
       setPostSummary(
-        `${exList.length} exos · ${setsCount} séries · ${volKg.toLocaleString('fr-FR')} kg · ${durMin} min`
+        `${exList.length} exos · ${setsCount} séries · ${totalReps} reps · ${durLabel}`
       );
       setPostMetrics({
         volumeKg: volKg,
         setsCount,
         exercisesCount: exList.length,
-        durationLabel: `${durMin} min`,
+        totalReps,
+        durationSeconds: durSec,
+        durationLabel: durLabel,
         weeklyScore: myWeeklyScore.score,
         musclesWorked: w.musclesWorked,
+        verified: isRealistic,
       });
       return;
     }
     if (value.startsWith('c:')) {
+      setSelectedWorkoutId(undefined);
       const idx = Number(value.slice(2));
       const c = safeCardioSessions[idx];
       if (!c) return;
@@ -1030,6 +1106,15 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       image_data: payload.imageDataUrl,
     };
 
+    if (selectedWorkoutId !== undefined && postMetrics.verified) {
+      try {
+        await storageService.markWorkoutPhotoFinishVerified(selectedWorkoutId);
+        await onWorkoutVerified?.();
+      } catch {
+        // Ignore quietly
+      }
+    }
+
     if (!onlineStatus.ready) {
       socialOnlineService.queuePendingPost(postPayload);
       setShowPhotoStudio(false);
@@ -1050,7 +1135,123 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       setPostNote('');
       onClearPrefillShare?.();
       setSubTab('feed');
-      onNotify?.('Photo Finish publiée sur REPZY !');
+      onNotify?.(
+        postMetrics.verified
+          ? 'Photo Finish publiée · Séance Vérifiée (100 % des points) !'
+          : 'Photo Finish publiée sur REPZY !'
+      );
+    }
+  };
+
+  const handleDeletePinChange = (idx: number, rawValue: string) => {
+    const digits = rawValue.replace(/\D/g, '');
+    if (deletePinError) setDeletePinError(null);
+    if (!digits) {
+      setDeletePinDigits((prev) => {
+        const next = [...prev] as [string, string, string, string];
+        next[idx] = '';
+        return next;
+      });
+      return;
+    }
+    const chars = digits.slice(0, 4 - idx).split('');
+    setDeletePinDigits((prev) => {
+      const next = [...prev] as [string, string, string, string];
+      chars.forEach((ch, offset) => {
+        if (idx + offset < 4) next[idx + offset] = ch;
+      });
+      return next;
+    });
+    const nextIdx = Math.min(3, idx + chars.length);
+    deletePinRefs.current[nextIdx]?.focus();
+  };
+
+  const handleDeletePinKeyDown = (
+    idx: number,
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
+    if (e.key === 'Backspace') {
+      if (deletePinDigits[idx]) {
+        e.preventDefault();
+        setDeletePinDigits((prev) => {
+          const next = [...prev] as [string, string, string, string];
+          next[idx] = '';
+          return next;
+        });
+      } else if (idx > 0) {
+        e.preventDefault();
+        setDeletePinDigits((prev) => {
+          const next = [...prev] as [string, string, string, string];
+          next[idx - 1] = '';
+          return next;
+        });
+        deletePinRefs.current[idx - 1]?.focus();
+      }
+      if (deletePinError) setDeletePinError(null);
+    } else if (e.key === 'ArrowLeft' && idx > 0) {
+      e.preventDefault();
+      deletePinRefs.current[idx - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && idx < 3) {
+      e.preventDefault();
+      deletePinRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleDeletePinPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    const pasted = e.clipboardData
+      .getData('text')
+      .replace(/\D/g, '')
+      .slice(0, 4);
+    if (!pasted) return;
+    if (deletePinError) setDeletePinError(null);
+    setDeletePinDigits([
+      pasted[0] ?? '',
+      pasted[1] ?? '',
+      pasted[2] ?? '',
+      pasted[3] ?? '',
+    ]);
+    deletePinRefs.current[Math.min(3, pasted.length)]?.focus();
+  };
+
+  const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (deletingAccount) return;
+    const enteredPin = deletePinDigits.join('');
+    if (enteredPin.length !== 4) {
+      setDeletePinError('Entre les 4 chiffres de ton code PIN.');
+      return;
+    }
+
+    const expectedPin = (profile?.pinCode ?? '').trim();
+    if (expectedPin.length === 4 && enteredPin !== expectedPin) {
+      setDeletePinError(
+        'Code PIN incorrect. Vérifie tes 4 chiffres et réessaie.'
+      );
+      return;
+    }
+
+    setDeletingAccount(true);
+    setDeletePinError(null);
+    try {
+      try {
+        await socialOnlineService.deleteUserAccountData(myId);
+      } catch {
+        // Suppression cloud best-effort (ne bloque jamais la suppression locale)
+      }
+      try {
+        window.localStorage.clear();
+        window.sessionStorage.clear();
+      } catch {
+        // Ignore storage errors
+      }
+      setDeleteAccountOpen(false);
+      await onAccountDeleted?.();
+    } catch {
+      setDeleteAccountOpen(false);
+      await onAccountDeleted?.();
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -1867,6 +2068,15 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
+                            {post.metrics_json?.verified && (
+                              <span
+                                title="Séance vérifiée (chrono réaliste + Photo Finish)"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#4EE388]/15 border border-[#4EE388]/50 text-[10px] font-black text-[#4EE388]"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                Vérifié
+                              </span>
+                            )}
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[10px] font-bold text-[var(--accent)]">
                               {post.post_type === 'cardio' ? (
                                 <Activity className="w-3 h-3" />
@@ -2944,6 +3154,12 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                                 </p>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {post.metrics_json?.verified && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#4EE388]/15 border border-[#4EE388]/50 text-[10px] font-black text-[#4EE388]">
+                                    <ShieldCheck className="w-3 h-3" />
+                                    Vérifié
+                                  </span>
+                                )}
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-main)] border border-[var(--border-subtle)] text-[10px] font-bold text-[var(--accent)]">
                                   {post.post_type === 'cardio' ? (
                                     <Activity className="w-3 h-3" />
@@ -3045,6 +3261,25 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                   )}
                 </>
               )}
+
+              {/* Zone dangereuse discrète tout en bas de Mon Profil : Suppression définitive sécurisée par Code PIN */}
+              <div className="pt-4 border-t border-[var(--border-subtle)] flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeletePinDigits(['', '', '', '']);
+                    setDeletePinError(null);
+                    setDeleteAccountOpen(true);
+                    window.setTimeout(() => {
+                      deletePinRefs.current[0]?.focus();
+                    }, 60);
+                  }}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-[var(--danger)] hover:bg-[var(--danger)]/10 border border-transparent hover:border-[var(--danger)]/35 inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Supprimer mon compte
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -3215,9 +3450,17 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                             <p className="text-sm font-extrabold truncate">
                               {post.title}
                             </p>
-                            <span className="text-[10px] text-[var(--text-muted)] tabular-nums shrink-0">
-                              {(post.created_at ?? '').slice(0, 10)}
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {post.metrics_json?.verified && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#4EE388]/15 border border-[#4EE388]/50 text-[10px] font-black text-[#4EE388]">
+                                  <ShieldCheck className="w-3 h-3" />
+                                  Vérifié
+                                </span>
+                              )}
+                              <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                                {(post.created_at ?? '').slice(0, 10)}
+                              </span>
+                            </div>
                           </div>
                           {post.summary && (
                             <p className="text-xs font-semibold text-[#4EE388] tabular-nums">
@@ -3692,6 +3935,118 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           </div>
         )}
       </dialog>
+
+      {/* ================================================================
+       * MODAL : SUPPRESSION DÉFINITIVE DU COMPTE SÉCURISÉE PAR CODE PIN
+       * ================================================================ */}
+      {deleteAccountOpen && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deletingAccount) setDeleteAccountOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleConfirmDeleteAccount}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-[#080808] border border-[var(--danger)]/60 p-5 space-y-4 shadow-2xl animate-repzy-enter"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1">
+                <h2 className="text-base font-black text-[var(--danger)] flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  Supprimer mon compte
+                </h2>
+                <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                  Cette action est définitive. Ton profil, tes publications, tes
+                  abonnements, tes duels et ton score seront définitivement
+                  effacés.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={() => setDeleteAccountOpen(false)}
+                aria-label="Annuler"
+                className="w-8 h-8 rounded-xl bg-[#121212] border border-[#1C1C1C] flex items-center justify-center text-[#A1A1AA] hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="delete-account-pin-0"
+                className="block text-xs font-bold text-white text-center"
+              >
+                Entre ton code PIN à 4 chiffres pour confirmer
+              </label>
+
+              <div className="flex items-center justify-center gap-3 tabular-nums">
+                {[0, 1, 2, 3].map((idx) => {
+                  const digit = deletePinDigits[idx];
+                  const filled = digit.length === 1;
+                  return (
+                    <input
+                      key={idx}
+                      ref={(el) => {
+                        deletePinRefs.current[idx] = el;
+                      }}
+                      id={`delete-account-pin-${idx}`}
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      maxLength={1}
+                      autoComplete="off"
+                      aria-label={`Chiffre ${idx + 1} du code PIN de suppression`}
+                      value={digit}
+                      onChange={(e) =>
+                        handleDeletePinChange(idx, e.target.value)
+                      }
+                      onKeyDown={(e) => handleDeletePinKeyDown(idx, e)}
+                      onPaste={handleDeletePinPaste}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className={`w-13 h-13 rounded-2xl bg-[#000000] text-center text-xl font-black text-white transition-all outline-none border-2 focus:border-[#4EE388] focus:ring-2 focus:ring-[#4EE388]/30 ${
+                        filled
+                          ? 'border-[#4EE388]/80 text-[#4EE388]'
+                          : 'border-[#1C1C1C]'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+
+              {deletePinError && (
+                <p
+                  role="alert"
+                  className="text-xs font-semibold text-[var(--danger)] text-center pt-1"
+                >
+                  {deletePinError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={() => setDeleteAccountOpen(false)}
+                className="flex-1 min-h-11 rounded-xl bg-[#121212] border border-[#1C1C1C] text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={deletingAccount || deletePinDigits.join('').length !== 4}
+                className="flex-1 min-h-11 rounded-xl bg-[var(--danger)] text-white text-xs font-black inline-flex items-center justify-center gap-1.5 repzy-press cursor-pointer disabled:opacity-45"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {deletingAccount ? 'Suppression…' : 'Confirmer'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* ================================================================
        * MODAL : ROGNAGE CIRCULAIRE INTERACTIF DE LA PHOTO DE PROFIL

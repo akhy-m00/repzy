@@ -55,6 +55,10 @@ export interface SeanceEnregistree {
   programmeNom: string;
   volumeTotalKg: number;
   totalBodyweightReps?: number;
+  totalReps?: number;
+  hasPhotoFinish?: boolean;
+  antiCheatStatus?: 'verified_photo' | 'realistic_no_photo' | 'unrealistic_time';
+  pointsMultiplier?: number; // 1 (Photo Finish + chrono réaliste), 0.6 (sans photo), 0 (chrono irréaliste)
   disciplineRatePct?: number;
   plannedSessionId?: number;
   musclesWorked?: string[];
@@ -288,6 +292,9 @@ class StorageService {
   }
 
   async saveWorkout(workout: Omit<SeanceEnregistree, 'id'>): Promise<number> {
+    if (workout.antiCheatStatus === 'unrealistic_time') {
+      throw new Error('Séance non validée : chrono trop court.');
+    }
     const workoutId = (await db.workouts.add(workout)) as number;
 
     // Si une séance était planifiée pour ce jour (ou liée par plannedSessionId), on la marque terminée
@@ -311,6 +318,17 @@ class StorageService {
     }
 
     return workoutId;
+  }
+
+  async markWorkoutPhotoFinishVerified(workoutId: number): Promise<void> {
+    const existing = await db.workouts.get(workoutId);
+    if (!existing) return;
+    if (existing.antiCheatStatus === 'unrealistic_time') return;
+    await db.workouts.update(workoutId, {
+      hasPhotoFinish: true,
+      antiCheatStatus: 'verified_photo',
+      pointsMultiplier: 1,
+    });
   }
 
   async deleteWorkout(id: number): Promise<void> {

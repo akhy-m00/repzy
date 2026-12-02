@@ -70,9 +70,9 @@ export const FreeActivitiesSection: React.FC<FreeActivitiesSectionProps> = ({
   const [showInstructionsId, setShowInstructionsId] = useState<string | null>(
     null
   );
-  const [draftSeries, setDraftSeries] = useState<
-    Array<{ weightKg: number; reps: number }>
-  >([]);
+  const [draftSets, setDraftSets] = useState<number>(4);
+  const [draftReps, setDraftReps] = useState<number>(10);
+  const [draftWeightKg, setDraftWeightKg] = useState<number>(0);
 
   const filteredMuscleGroups = useMemo(() => {
     if (zoneFilter === 'Tout') return MUSCLE_GROUPS;
@@ -97,49 +97,31 @@ export const FreeActivitiesSection: React.FC<FreeActivitiesSectionProps> = ({
       return;
     }
     const adapted = adaptExerciseToMorphology(ex, morphologie);
-    setDraftSeries(
-      Array.from({ length: adapted.sets }, () => ({
-        weightKg: adapted.weightKg,
-        reps: adapted.reps,
-      }))
+    setDraftSets(Math.max(1, adapted.sets));
+    setDraftReps(Math.max(1, adapted.reps));
+    setDraftWeightKg(
+      ex.equipment === 'Poids du corps' ? 0 : Math.max(0, adapted.weightKg)
     );
     setActiveExerciseId(ex.id);
-  };
-
-  const handleUpdateDraftRow = (
-    idx: number,
-    patch: Partial<{ weightKg: number; reps: number }>
-  ) => {
-    setDraftSeries((prev) =>
-      prev.map((row, i) => (i === idx ? { ...row, ...patch } : row))
-    );
-  };
-
-  const handleAddDraftSet = () => {
-    setDraftSeries((prev) => {
-      const last = prev[prev.length - 1] ?? { weightKg: 20, reps: 10 };
-      return [...prev, { ...last }];
-    });
-  };
-
-  const handleRemoveDraftSet = (idx: number) => {
-    setDraftSeries((prev) =>
-      prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev
-    );
   };
 
   const handleSaveExerciseToSession = (ex: ExerciseModule) => {
     const groupMeta = MUSCLE_GROUPS.find((g) => g.name === ex.muscleGroup);
     const zoneCorps: ZoneCorps = groupMeta?.zoneCorps ?? 'haut';
-    const series: SerieDeclaree[] = draftSeries.map((row) => ({
-      repsPrevues: row.reps,
-      repsRealisees: row.reps,
-      chargeKg: row.weightKg,
+    const isBodyweight = ex.equipment === 'Poids du corps';
+    const safeSets = Math.max(1, Math.min(20, Math.round(draftSets)));
+    const safeReps = Math.max(1, Math.min(300, Math.round(draftReps)));
+    const safeWeight = isBodyweight ? 0 : Math.max(0, draftWeightKg);
+
+    const series: SerieDeclaree[] = Array.from({ length: safeSets }, () => ({
+      repsPrevues: safeReps,
+      repsRealisees: safeReps,
+      chargeKg: safeWeight,
       validee: true,
-      plannedReps: row.reps,
-      plannedWeight: row.weightKg,
-      completedReps: row.reps,
-      completedWeight: row.weightKg,
+      plannedReps: safeReps,
+      plannedWeight: safeWeight,
+      completedReps: safeReps,
+      completedWeight: safeWeight,
     }));
 
     onRecordExercise({
@@ -365,137 +347,173 @@ export const FreeActivitiesSection: React.FC<FreeActivitiesSectionProps> = ({
                     )}
                   </div>
 
-                  {/* Séries réglables : Poids kg + Répétitions */}
-                  <div className="space-y-1.5">
-                    {draftSeries.map((row, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] tabular-nums"
-                      >
-                        <span className="text-[11px] font-extrabold text-[var(--text-secondary)] w-7 text-center shrink-0">
-                          S{idx + 1}
-                        </span>
-
-                        {/* Charge kg */}
-                        <div className="flex-1 min-w-0 flex items-center justify-between gap-0.5 px-1 py-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateDraftRow(idx, {
-                                weightKg: Math.max(0, row.weightKg - 2.5),
-                              })
-                            }
-                            aria-label="Retirer 2.5 kg"
-                            className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer shrink-0"
-                          >
-                            -
-                          </button>
-                          <div className="flex items-baseline justify-center gap-0.5 min-w-0 flex-1">
-                            <input
-                              type="number"
-                              step="0.5"
-                              min={0}
-                              value={row.weightKg}
-                              onChange={(e) =>
-                                handleUpdateDraftRow(idx, {
-                                  weightKg: Math.max(0, Number(e.target.value)),
-                                })
-                              }
-                              className="w-10 bg-transparent text-center font-extrabold text-sm focus:outline-none"
-                            />
-                            <span className="text-[10px] text-[var(--text-muted)]">
-                              kg
+                  {/* Saisie ultra-simple : Répétitions + Séries (+ Poids uniquement si lesté) */}
+                  {(() => {
+                    const isBodyweight = ex.equipment === 'Poids du corps';
+                    const totalRepsCalc = draftSets * draftReps;
+                    return (
+                      <div className="space-y-3 tabular-nums">
+                        <div
+                          className={`grid gap-2.5 ${
+                            isBodyweight ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
+                          }`}
+                        >
+                          {/* Case Répétitions */}
+                          <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-1.5">
+                            <span className="block text-[11px] font-bold text-[var(--text-secondary)] text-center">
+                              Répétitions
                             </span>
+                            <div className="flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftReps((r) => Math.max(1, r - 1))
+                                }
+                                aria-label="Retirer 1 répétition"
+                                className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                              >
+                                <Minus className="w-4 h-4" />
+                              </button>
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min={1}
+                                max={300}
+                                aria-label="Nombre de répétitions"
+                                value={draftReps}
+                                onChange={(e) =>
+                                  setDraftReps(
+                                    Math.max(1, Math.min(300, Number(e.target.value) || 1))
+                                  )
+                                }
+                                className="w-12 bg-transparent text-center font-black text-base text-[#4EE388] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftReps((r) => Math.min(300, r + 1))
+                                }
+                                aria-label="Ajouter 1 répétition"
+                                className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateDraftRow(idx, {
-                                weightKg: row.weightKg + 2.5,
-                              })
-                            }
-                            aria-label="Ajouter 2.5 kg"
-                            className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer shrink-0"
-                          >
-                            +
-                          </button>
+
+                          {/* Case Séries */}
+                          <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-1.5">
+                            <span className="block text-[11px] font-bold text-[var(--text-secondary)] text-center">
+                              Séries
+                            </span>
+                            <div className="flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftSets((s) => Math.max(1, s - 1))
+                                }
+                                aria-label="Retirer 1 série"
+                                className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                              >
+                                <Minus className="w-4 h-4" />
+                              </button>
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min={1}
+                                max={20}
+                                aria-label="Nombre de séries"
+                                value={draftSets}
+                                onChange={(e) =>
+                                  setDraftSets(
+                                    Math.max(1, Math.min(20, Number(e.target.value) || 1))
+                                  )
+                                }
+                                className="w-12 bg-transparent text-center font-black text-base text-[var(--text-primary)] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftSets((s) => Math.min(20, s + 1))
+                                }
+                                aria-label="Ajouter 1 série"
+                                className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Case Poids (kg) uniquement si l'exercice utilise une charge */}
+                          {!isBodyweight && (
+                            <div className="col-span-2 sm:col-span-1 p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-1.5">
+                              <span className="block text-[11px] font-bold text-[var(--text-secondary)] text-center">
+                                Poids (kg)
+                              </span>
+                              <div className="flex items-center justify-between gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDraftWeightKg((w) =>
+                                      Math.max(0, Math.round((w - 2.5) * 10) / 10)
+                                    )
+                                  }
+                                  aria-label="Retirer 2.5 kg"
+                                  className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                                >
+                                  <Minus className="w-4 h-4" />
+                                </button>
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="0.5"
+                                  min={0}
+                                  aria-label="Poids en kg"
+                                  value={draftWeightKg}
+                                  onChange={(e) =>
+                                    setDraftWeightKg(
+                                      Math.max(0, Number(e.target.value) || 0)
+                                    )
+                                  }
+                                  className="w-14 bg-transparent text-center font-black text-base text-[var(--text-primary)] focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDraftWeightKg(
+                                      (w) => Math.round((w + 2.5) * 10) / 10
+                                    )
+                                  }
+                                  aria-label="Ajouter 2.5 kg"
+                                  className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                                >
+                                  <Plus className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
 
-                        {/* Répétitions */}
-                        <div className="flex-1 min-w-0 flex items-center justify-between gap-0.5 px-1 py-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateDraftRow(idx, {
-                                reps: Math.max(1, row.reps - 1),
-                              })
-                            }
-                            aria-label="Retirer 1 répétition"
-                            className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer shrink-0"
-                          >
-                            -
-                          </button>
-                          <div className="flex items-baseline justify-center gap-0.5 min-w-0 flex-1">
-                            <input
-                              type="number"
-                              min={1}
-                              value={row.reps}
-                              onChange={(e) =>
-                                handleUpdateDraftRow(idx, {
-                                  reps: Math.max(1, Number(e.target.value)),
-                                })
-                              }
-                              className="w-8 bg-transparent text-center font-extrabold text-sm text-[var(--accent)] focus:outline-none"
-                            />
-                            <span className="text-[10px] text-[var(--text-muted)]">
-                              reps
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateDraftRow(idx, { reps: row.reps + 1 })
-                            }
-                            aria-label="Ajouter 1 répétition"
-                            className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer shrink-0"
-                          >
-                            +
-                          </button>
-                        </div>
+                        {/* Calcul en direct en vert menthe #4EE388 */}
+                        <p className="text-center text-xs sm:text-sm font-black text-[#4EE388]">
+                          {draftSets} série{draftSets > 1 ? 's' : ''} × {draftReps}{' '}
+                          reps = {totalRepsCalc} reps
+                          {!isBodyweight && draftWeightKg > 0
+                            ? ` · ${draftWeightKg} kg`
+                            : ''}
+                        </p>
 
-                        {draftSeries.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveDraftSet(idx)}
-                            aria-label="Supprimer cette série"
-                            className="w-7 h-8 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] flex items-center justify-center shrink-0 cursor-pointer"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleSaveExerciseToSession(ex)}
+                          className="repzy-btn-primary w-full py-3 px-4 text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Check className="w-4 h-4 stroke-[2.6]" />
+                          Enregistrer cet exercice dans la séance
+                        </button>
                       </div>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={handleAddDraftSet}
-                      className="repzy-btn-secondary px-3 py-2 text-xs inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-[var(--accent)]" />
-                      +1 série
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSaveExerciseToSession(ex)}
-                      className="repzy-btn-primary flex-1 py-2.5 px-3 text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Check className="w-4 h-4 stroke-[2.5]" />
-                      Enregistrer cet exercice dans la séance
-                    </button>
-                  </div>
+                    );
+                  })()}
                 </div>
               )}
             </article>

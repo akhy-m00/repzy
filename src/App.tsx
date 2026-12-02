@@ -789,6 +789,33 @@ export default function App() {
     }
   };
 
+  const handleDeleteAccountComplete = useCallback(async () => {
+    try {
+      await storageService.clearAllData();
+    } catch {
+      // Ignore IndexedDB errors
+    }
+    try {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+    } catch {
+      // Ignore storage errors
+    }
+    setProfile(null);
+    setWeighIns([]);
+    setWorkouts([]);
+    setCardioSessions([]);
+    setPlannedSessions([]);
+    setMeasurements([]);
+    setPhotos([]);
+    setSocialNotifCount(0);
+    setPartnersOpen(false);
+    setPartnersInitialTab('feed');
+    setShareDraft(null);
+    setPendingInviteHandle(null);
+    setView('login');
+  }, []);
+
   const handleResetAllData = async () => {
     try {
       await storageService.clearAllData();
@@ -1208,6 +1235,8 @@ export default function App() {
             onClearInviteHandle={handleClearInviteHandle}
             onClearPrefillShare={() => setShareDraft(null)}
             onSaveProfile={handleSaveProfile}
+            onWorkoutVerified={handleActivitySavedAndSync}
+            onAccountDeleted={handleDeleteAccountComplete}
             onNotificationsChanged={setSocialNotifCount}
             onClose={() => {
               setPartnersOpen(false);

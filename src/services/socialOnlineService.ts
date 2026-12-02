@@ -33,12 +33,15 @@ export interface SharedPostMetrics {
   volumeKg?: number;
   setsCount?: number;
   exercisesCount?: number;
+  totalReps?: number;
+  durationSeconds?: number;
   distanceKm?: number;
   durationLabel?: string;
   paceOrSpeed?: string;
   weeklyScore?: number;
   musclesWorked?: string[];
   routePoints?: Array<{ lat: number; lon: number }>;
+  verified?: boolean;
 }
 
 export interface SharedPostRecord {
@@ -1270,6 +1273,45 @@ export const socialOnlineService = {
       .eq('id', postId)
       .eq('author_id', authorId);
     if (error) throw new SocialServiceError(error.message, error.code);
+  },
+
+  async deleteUserAccountData(myId: string): Promise<void> {
+    if (!myId) return;
+    const client = getSupabaseClient();
+    if (client) {
+      // Suppression résiliente table par table (aucune erreur bloquante si une table optionnelle n'existe pas)
+      try {
+        await client.from('shared_posts').delete().eq('author_id', myId);
+      } catch {
+        // Ignore
+      }
+      try {
+        await client
+          .from('follows')
+          .delete()
+          .or(`follower_id.eq.${myId},following_id.eq.${myId}`);
+      } catch {
+        // Ignore
+      }
+      try {
+        await client.from('post_comments').delete().eq('author_id', myId);
+      } catch {
+        // Ignore
+      }
+      try {
+        await client
+          .from('duels')
+          .delete()
+          .or(`challenger_id.eq.${myId},opponent_id.eq.${myId}`);
+      } catch {
+        // Ignore
+      }
+      try {
+        await client.from('athletes').delete().eq('id', myId);
+      } catch {
+        // Ignore
+      }
+    }
   },
 
   queuePendingPost(input: PublishPostInput): number {

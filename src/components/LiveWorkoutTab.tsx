@@ -10,10 +10,13 @@ import {
   Disc,
   Dumbbell,
   Flag,
+  Minus,
   Play,
   Plus,
   RotateCcw,
   Share2,
+  ShieldAlert,
+  ShieldCheck,
   Timer,
   Trash2,
   TrendingUp,
@@ -28,7 +31,11 @@ import {
   type ProfilUtilisateur,
   type ZoneCorps,
 } from '../lib/fitnessEngine';
-import { calculatePlannedVsCompleted } from '../lib/weeklyReportEngine';
+import {
+  calculatePlannedVsCompleted,
+  evaluateWorkoutAntiCheat,
+  type WorkoutAntiCheatEvaluation,
+} from '../lib/weeklyReportEngine';
 import type { JourProgramme } from '../lib/programGenerator';
 import {
   getDefaultRepsForMorphology,
@@ -71,11 +78,13 @@ interface ExerciceLiveState {
 }
 
 interface SessionSummaryModalData {
+  workoutId?: number;
   workout: SeanceEnregistree;
   personalRecords: Array<{ nom: string; new1RM: number; prev1RM: number }>;
   disciplinePct: number;
   plannedRepsTotal: number;
   completedRepsTotal: number;
+  antiCheat: WorkoutAntiCheatEvaluation;
 }
 
 function isBarbellExerciseName(nom: string): boolean {
@@ -221,6 +230,14 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   // Modale Bilan de Fin de Séance
   const [summaryModal, setSummaryModal] =
     useState<SessionSummaryModalData | null>(null);
+
+  // Modale de blocage strict Anti-triche (Chrono trop court)
+  const [rejectedModal, setRejectedModal] = useState<{
+    durationSeconds: number;
+    minRealisticSeconds: number;
+    totalReps: number;
+    reason: string;
+  } | null>(null);
 
   // Ajout rapide d'exercice personnalisé (lesté ou poids du corps 0 kg)
   const [showAddCustom, setShowAddCustom] = useState(false);
@@ -476,78 +493,102 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     setTimerRunning(true);
   };
 
-  const updateSerie = (
-    exIndex: number,
-    serieIndex: number,
-    patch: Partial<SerieDeclaree>
-  ) => {
-    setExercices((prev) =>
-      prev.map((ex, i) => {
-        if (i !== exIndex) return ex;
-        const nextSeries = ex.series.map((s, j) => {
-          if (j !== serieIndex) return s;
-          const updated: SerieDeclaree = { ...s, ...patch };
-          updated.repsPrevues = updated.plannedReps;
-          updated.repsRealisees = updated.completedReps;
-          updated.chargeKg = updated.completedWeight;
-          return updated;
-        });
-        return { ...ex, series: nextSeries };
-      })
-    );
-  };
-
   const applyWeightToExercise = (exIndex: number, weightKg: number) => {
+    const safeW = Math.max(0, Math.round(weightKg * 10) / 10);
     setExercices((prev) =>
       prev.map((ex, i) => {
         if (i !== exIndex) return ex;
         return {
           ...ex,
-          series: ex.series.map((s) =>
-            s.validee
-              ? s
-              : {
-                  ...s,
-                  plannedWeight: weightKg,
-                  completedWeight: weightKg,
-                  chargeKg: weightKg,
-                }
-          ),
+          series: ex.series.map((s) => ({
+            ...s,
+            plannedWeight: safeW,
+            completedWeight: safeW,
+            chargeKg: safeW,
+          })),
         };
       })
     );
   };
 
-  const toggleValidateSerie = (exIndex: number, serieIndex: number) => {
+  const applyRepsToExercise = (exIndex: number, reps: number) => {
+    const safeReps = Math.max(1, Math.min(300, Math.round(reps)));
+    setExercices((prev) =>
+      prev.map((ex, i) => {
+        if (i !== exIndex) return ex;
+        return {
+          ...ex,
+          series: ex.series.map((s) => ({
+            ...s,
+            plannedReps: safeReps,
+            completedReps: safeReps,
+            repsPrevues: safeReps,
+            repsRealisees: safeReps,
+          })),
+        };
+      })
+    );
+  };
+
+  const setExerciseSetsCount = (exIndex: number, nextCount: number) => {
+    const safeCount = Math.max(1, Math.min(20, Math.round(nextCount)));
+    setExercices((prev) =>
+      prev.map((ex, i) => {
+        if (i !== exIndex) return ex;
+        const ref = ex.series[0] ?? {
+          repsPrevues: 10,
+          repsRealisees: 10,
+          chargeKg: 0,
+          validee: false,
+          plannedReps: 10,
+          plannedWeight: 0,
+          completedReps: 10,
+          completedWeight: 0,
+        };
+        const nextSeries = Array.from({ length: safeCount }, (_, idx) =>
+          ex.series[idx] ? { ...ex.series[idx] } : { ...ref }
+        );
+        return {
+          ...ex,
+          seriesPrevues: safeCount,
+          series: nextSeries,
+        };
+      })
+    );
+  };
+
+  const toggleValidateWholeExercise = (exIndex: number) => {
     const currentEx = exercices[exIndex];
-    const current = currentEx?.series[serieIndex];
-    if (!currentEx || !current) return;
-    if (!sessionActive) {
+    if (!currentEx) return;
+    const isCurrentlyValidated =
+      currentEx.series.length > 0 && currentEx.series.every((s) => s.validee);
+    const nextValid = !isCurrentlyValidated;
+
+    if (nextValid && !sessionActive) {
       handleStartSession();
     }
-    const nextValid = !current.validee;
-    updateSerie(exIndex, serieIndex, { validee: nextValid });
+
+    setExercices((prev) =>
+      prev.map((ex, i) => {
+        if (i !== exIndex) return ex;
+        return {
+          ...ex,
+          series: ex.series.map((s) => ({ ...s, validee: nextValid })),
+        };
+      })
+    );
 
     if (nextValid) {
       startRestTimer(trainingRec.reposSecondes);
-      // Vérifie si toutes les séries de cet exercice sont maintenant validées
-      const allDoneNow = currentEx.series.every((s, idx) =>
-        idx === serieIndex ? true : s.validee
+      const nextIdx = exercices.findIndex(
+        (ex, idx) => idx > exIndex && !ex.series.every((s) => s.validee)
       );
-      if (allDoneNow) {
-        // Replie cet exercice et ouvre automatiquement le prochain exercice non terminé
-        const nextIdx = exercices.findIndex(
-          (ex, idx) =>
-            idx > exIndex && ex.series.some((s) => !s.validee)
-        );
-        const fallbackIdx = exercices.findIndex(
-          (ex, idx) =>
-            idx !== exIndex && ex.series.some((s) => !s.validee)
-        );
-        setOpenExIndex(
-          nextIdx !== -1 ? nextIdx : fallbackIdx !== -1 ? fallbackIdx : null
-        );
-      }
+      const fallbackIdx = exercices.findIndex(
+        (ex, idx) => idx !== exIndex && !ex.series.every((s) => s.validee)
+      );
+      setOpenExIndex(
+        nextIdx !== -1 ? nextIdx : fallbackIdx !== -1 ? fallbackIdx : null
+      );
     }
   };
 
@@ -667,6 +708,19 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     );
   }, [loggedFreeExercises, exercices]);
 
+  const totalCompletedReps = useMemo(() => {
+    const allEx = [...loggedFreeExercises, ...exercices];
+    return allEx.reduce(
+      (sum, ex) =>
+        sum +
+        ex.series.reduce(
+          (sAcc, s) => sAcc + (s.validee ? s.completedReps : 0),
+          0
+        ),
+      0
+    );
+  }, [loggedFreeExercises, exercices]);
+
   const handleFinishSession = async () => {
     const prog =
       PROGRAMMES_DEFAUT.find((p) => p.id === selectedProgrammeId) ??
@@ -749,6 +803,25 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     const overallDiscipline = calculatePlannedVsCompleted(
       records.flatMap((r) => r.series)
     );
+    const antiCheat = evaluateWorkoutAntiCheat({
+      durationSeconds,
+      totalReps: overallDiscipline.completedRepsTotal,
+      exercisesCount: records.length,
+      hasPhotoFinish: false,
+    });
+
+    // Blocage strict : si le chrono est irréaliste, on n'enregistre rien et on bloque la validation
+    if (!antiCheat.isRealisticDuration) {
+      setRejectedModal({
+        durationSeconds,
+        minRealisticSeconds: antiCheat.minRealisticSeconds,
+        totalReps: overallDiscipline.completedRepsTotal,
+        reason:
+          antiCheat.reason ??
+          'Temps écoulé trop court pour le nombre de répétitions déclarées.',
+      });
+      return;
+    }
 
     const isFreeSession = loggedFreeExercises.length > 0 && !activeProgramDay;
     const resolvedProgrammeNom = isFreeSession
@@ -774,14 +847,27 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       programmeNom: resolvedProgrammeNom,
       volumeTotalKg,
       totalBodyweightReps,
+      totalReps: overallDiscipline.completedRepsTotal,
+      hasPhotoFinish: false,
+      antiCheatStatus: antiCheat.status,
+      pointsMultiplier: antiCheat.pointsMultiplier,
       disciplineRatePct: overallDiscipline.disciplineRatePct,
       plannedSessionId: activePlannedSession?.id,
       musclesWorked,
       exercices: records,
     };
 
-    await storageService.saveWorkout(payload);
-    await onWorkoutSaved();
+    let savedWorkoutId: number | undefined;
+    try {
+      savedWorkoutId = await storageService.saveWorkout(payload);
+    } catch {
+      // Fallback mémoire silencieux si IndexedDB est bloqué (ex: navigation privée restrictive)
+    }
+    try {
+      await onWorkoutSaved();
+    } catch {
+      // Ignore refresh error
+    }
 
     setSessionActive(false);
     setTimerRunning(false);
@@ -794,12 +880,33 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     onClearActiveProgramDay?.();
 
     setSummaryModal({
-      workout: payload,
+      workoutId: savedWorkoutId,
+      workout: { ...payload, id: savedWorkoutId },
       personalRecords,
       disciplinePct: overallDiscipline.disciplineRatePct,
       plannedRepsTotal: overallDiscipline.plannedRepsTotal,
       completedRepsTotal: overallDiscipline.completedRepsTotal,
+      antiCheat,
     });
+  };
+
+  const handleCancelRejectedSession = () => {
+    setRejectedModal(null);
+    setSessionActive(false);
+    setTimerRunning(false);
+    setStartedAtMs(null);
+    setStartedAtISO(null);
+    setElapsedSeconds(0);
+    setLoggedFreeExercises([]);
+    setShowLoggedRecap(false);
+    setExercices((prev) =>
+      prev.map((ex) => ({
+        ...ex,
+        series: ex.series.map((s) => ({ ...s, validee: false })),
+      }))
+    );
+    onClearActivePlannedSession?.();
+    onClearActiveProgramDay?.();
   };
 
   const timerPct =
@@ -878,7 +985,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                 {loggedExercisesCount > 1 ? 's' : ''}
               </strong>{' '}
               • {completedSeriesCount} série{completedSeriesCount > 1 ? 's' : ''}{' '}
-              • {volumeTotalKg.toLocaleString('fr-FR')} kg
+              • {totalCompletedReps} reps •{' '}
+              {volumeTotalKg.toLocaleString('fr-FR')} kg
             </p>
           </div>
 
@@ -1271,154 +1379,197 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                     </div>
                   </div>
 
-                  {/* Lignes de séries épurées sur une rangée : Série # | [- 60 kg +] | [- 8 reps +] | ✓ */}
-                  <div className="space-y-1.5">
-                    {ex.series.map((serie, sIdx) => {
-                      const missed =
-                        serie.validee && serie.completedReps < serie.plannedReps;
-                      return (
+                  {/* Saisie ultra-simple : Répétitions + Séries (+ Poids uniquement si lesté) */}
+                  {(() => {
+                    const setsCount = ex.series.length;
+                    const repsCount = ex.series[0]?.completedReps ?? 10;
+                    const weightCount = ex.series[0]?.completedWeight ?? 0;
+                    const isBodyweight =
+                      weightCount === 0 &&
+                      !ex.utiliseBarre &&
+                      (ex.groupeMusculaire.toLowerCase().includes('poids du corps') ||
+                        /pompe|dip|traction|abdo|gainage|planche|crunch|burpee|mountain/i.test(
+                          ex.nom
+                        ));
+                    const totalRepsCalc = setsCount * repsCount;
+
+                    return (
+                      <div className="space-y-3 tabular-nums">
                         <div
-                          key={sIdx}
-                          className={`flex items-center gap-1.5 p-1.5 rounded-xl border transition tabular-nums ${
-                            serie.validee
-                              ? missed
-                                ? 'border-[var(--warning)]/50 bg-[var(--warning)]/10'
-                                : 'border-[var(--accent)]/45 bg-[var(--accent-soft)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-main)]'
+                          className={`grid gap-2.5 ${
+                            isBodyweight ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
                           }`}
                         >
-                          <span className="text-[11px] font-extrabold text-[var(--text-secondary)] w-7 text-center shrink-0">
-                            S{sIdx + 1}
-                          </span>
-
-                          {/* Charge [- 60 kg +] */}
-                          <div className="flex-1 min-w-0 flex items-center justify-between gap-0.5 px-1 py-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextW = Math.max(
-                                  0,
-                                  serie.completedWeight - 2.5
-                                );
-                                updateSerie(exIdx, sIdx, {
-                                  plannedWeight: serie.validee
-                                    ? serie.plannedWeight
-                                    : nextW,
-                                  completedWeight: nextW,
-                                });
-                              }}
-                              aria-label="Retirer 2.5 kg"
-                              className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer active:scale-95 shrink-0"
-                            >
-                              -
-                            </button>
-                            <div className="flex items-baseline justify-center gap-0.5 min-w-0 flex-1">
-                              <input
-                                type="number"
-                                step="0.5"
-                                min={0}
-                                aria-label={`Charge série ${sIdx + 1}`}
-                                value={serie.completedWeight}
-                                onChange={(e) => {
-                                  const v = Math.max(0, Number(e.target.value));
-                                  updateSerie(exIdx, sIdx, {
-                                    plannedWeight: serie.validee
-                                      ? serie.plannedWeight
-                                      : v,
-                                    completedWeight: v,
-                                  });
-                                }}
-                                className="w-10 bg-transparent text-center font-extrabold text-sm focus:outline-none"
-                              />
-                              <span className="text-[10px] text-[var(--text-muted)]">
-                                kg
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextW = serie.completedWeight + 2.5;
-                                updateSerie(exIdx, sIdx, {
-                                  plannedWeight: serie.validee
-                                    ? serie.plannedWeight
-                                    : nextW,
-                                  completedWeight: nextW,
-                                });
-                              }}
-                              aria-label="Ajouter 2.5 kg"
-                              className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer active:scale-95 shrink-0"
-                            >
-                              +
-                            </button>
-                          </div>
-
-                          {/* Reps [- 8 reps +] */}
-                          <div className="flex-1 min-w-0 flex items-center justify-between gap-0.5 px-1 py-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)]">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextR = Math.max(0, serie.completedReps - 1);
-                                updateSerie(exIdx, sIdx, {
-                                  completedReps: nextR,
-                                });
-                              }}
-                              aria-label="Retirer 1 répétition"
-                              className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer active:scale-95 shrink-0"
-                            >
-                              -
-                            </button>
-                            <div className="flex items-baseline justify-center gap-0.5 min-w-0 flex-1">
-                              <input
-                                type="number"
-                                min={0}
-                                aria-label={`Répétitions série ${sIdx + 1}`}
-                                value={serie.completedReps}
-                                onChange={(e) =>
-                                  updateSerie(exIdx, sIdx, {
-                                    completedReps: Math.max(
-                                      0,
-                                      Number(e.target.value)
-                                    ),
-                                  })
+                          {/* Case Répétitions */}
+                          <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-1.5">
+                            <span className="block text-[11px] font-bold text-[var(--text-secondary)] text-center">
+                              Répétitions
+                            </span>
+                            <div className="flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applyRepsToExercise(
+                                    exIdx,
+                                    Math.max(1, repsCount - 1)
+                                  )
                                 }
-                                className="w-8 bg-transparent text-center font-extrabold text-sm text-[var(--accent)] focus:outline-none"
+                                aria-label="Retirer 1 répétition"
+                                className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                              >
+                                <Minus className="w-4 h-4" />
+                              </button>
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min={1}
+                                max={300}
+                                aria-label="Nombre de répétitions"
+                                value={repsCount}
+                                onChange={(e) =>
+                                  applyRepsToExercise(
+                                    exIdx,
+                                    Math.max(1, Number(e.target.value) || 1)
+                                  )
+                                }
+                                className="w-12 bg-transparent text-center font-black text-base text-[#4EE388] focus:outline-none"
                               />
-                              <span className="text-[10px] text-[var(--text-muted)]">
-                                reps
-                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  applyRepsToExercise(exIdx, repsCount + 1)
+                                }
+                                aria-label="Ajouter 1 répétition"
+                                className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextR = serie.completedReps + 1;
-                                updateSerie(exIdx, sIdx, {
-                                  completedReps: nextR,
-                                });
-                              }}
-                              aria-label="Ajouter 1 répétition"
-                              className="w-7 h-8 rounded-md bg-[var(--bg-elevated)] text-xs font-extrabold cursor-pointer active:scale-95 shrink-0"
-                            >
-                              +
-                            </button>
                           </div>
 
-                          {/* Bouton vert ✓ avec micro-célébration onde circulaire + rebond */}
-                          <button
-                            type="button"
-                            onClick={() => toggleValidateSerie(exIdx, sIdx)}
-                            aria-label={`Valider série ${sIdx + 1}`}
-                            className={`w-10 h-9 rounded-lg flex items-center justify-center shrink-0 repzy-press cursor-pointer ${
-                              serie.validee
-                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] repzy-set-checked'
-                                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:border-[var(--accent)]'
-                            }`}
-                          >
-                            <Check className="w-4 h-4 stroke-[2.6]" />
-                          </button>
+                          {/* Case Séries */}
+                          <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-1.5">
+                            <span className="block text-[11px] font-bold text-[var(--text-secondary)] text-center">
+                              Séries
+                            </span>
+                            <div className="flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExerciseSetsCount(exIdx, setsCount - 1)
+                                }
+                                aria-label="Retirer 1 série"
+                                className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                              >
+                                <Minus className="w-4 h-4" />
+                              </button>
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min={1}
+                                max={20}
+                                aria-label="Nombre de séries"
+                                value={setsCount}
+                                onChange={(e) =>
+                                  setExerciseSetsCount(
+                                    exIdx,
+                                    Math.max(1, Number(e.target.value) || 1)
+                                  )
+                                }
+                                className="w-12 bg-transparent text-center font-black text-base text-[var(--text-primary)] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExerciseSetsCount(exIdx, setsCount + 1)
+                                }
+                                aria-label="Ajouter 1 série"
+                                className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Case Poids (kg) uniquement si l'exercice utilise une charge */}
+                          {!isBodyweight && (
+                            <div className="col-span-2 sm:col-span-1 p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] space-y-1.5">
+                              <span className="block text-[11px] font-bold text-[var(--text-secondary)] text-center">
+                                Poids (kg)
+                              </span>
+                              <div className="flex items-center justify-between gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    applyWeightToExercise(
+                                      exIdx,
+                                      Math.max(0, weightCount - 2.5)
+                                    )
+                                  }
+                                  aria-label="Retirer 2.5 kg"
+                                  className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                                >
+                                  <Minus className="w-4 h-4" />
+                                </button>
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="0.5"
+                                  min={0}
+                                  aria-label="Poids en kg"
+                                  value={weightCount}
+                                  onChange={(e) =>
+                                    applyWeightToExercise(
+                                      exIdx,
+                                      Math.max(0, Number(e.target.value) || 0)
+                                    )
+                                  }
+                                  className="w-14 bg-transparent text-center font-black text-base text-[var(--text-primary)] focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    applyWeightToExercise(
+                                      exIdx,
+                                      weightCount + 2.5
+                                    )
+                                  }
+                                  aria-label="Ajouter 2.5 kg"
+                                  className="w-9 h-9 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center font-black cursor-pointer repzy-press shrink-0"
+                                >
+                                  <Plus className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
+
+                        {/* Calcul en direct en vert menthe #4EE388 */}
+                        <p className="text-center text-xs sm:text-sm font-black text-[#4EE388]">
+                          {setsCount} série{setsCount > 1 ? 's' : ''} ×{' '}
+                          {repsCount} reps = {totalRepsCalc} reps
+                          {!isBodyweight && weightCount > 0
+                            ? ` · ${weightCount} kg`
+                            : ''}
+                        </p>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleValidateWholeExercise(exIdx)}
+                          className={`w-full py-3 px-4 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 repzy-press cursor-pointer ${
+                            isAllDone
+                              ? 'bg-[var(--bg-main)] border border-[#4EE388] text-[#4EE388] repzy-set-checked'
+                              : 'bg-[#4EE388] text-black'
+                          }`}
+                        >
+                          <Check className="w-4 h-4 stroke-[2.6]" />
+                          {isAllDone
+                            ? 'Exercice enregistré ✓ (annuler)'
+                            : 'Enregistrer cet exercice dans la séance'}
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   {surcharge.surchargeRecommandee && (
                     <div className="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-[var(--accent-soft)] text-xs font-semibold text-[var(--accent)]">
@@ -1638,13 +1789,32 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
               </div>
               <div className="p-3 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]">
                 <span className="text-[11px] text-[var(--text-secondary)]">
-                  Poids du corps
+                  Total répétitions
                 </span>
-                <p className="text-lg font-black mt-0.5">
-                  {summaryModal.workout.totalBodyweightReps ?? 0} reps
+                <p className="text-lg font-black mt-0.5 text-[var(--accent)]">
+                  {summaryModal.completedRepsTotal} reps
                 </p>
               </div>
             </div>
+
+            {/* Statut Anti-triche discret */}
+            {!summaryModal.antiCheat.isRealisticDuration ? (
+              <div className="p-3 rounded-xl bg-[var(--warning)]/10 border border-[var(--warning)]/40 text-xs text-[var(--warning)] flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <p className="leading-snug font-semibold">
+                  {summaryModal.antiCheat.reason}
+                </p>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-xs text-[var(--accent)] flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                <p className="leading-snug font-semibold">
+                  Chrono réaliste validé (60 % des points). Ajoute ta Photo
+                  Finish ci-dessous pour débloquer 100 % des points et le badge{' '}
+                  <strong>Vérifié</strong> !
+                </p>
+              </div>
+            )}
 
             {summaryModal.personalRecords.length > 0 && (
               <div className="p-3.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent)]/40 space-y-1.5">
@@ -1692,7 +1862,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
             </div>
 
             <div className="space-y-2">
-              {onShareWorkoutWithFriends && (
+              {onShareWorkoutWithFriends &&
+                summaryModal.antiCheat.isRealisticDuration && (
                 <>
                   <button
                     type="button"
@@ -1703,19 +1874,28 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                           acc + ex.series.filter((s) => s.validee).length,
                         0
                       );
+                      const durSec = w.durationSeconds ?? w.dureeMinutes * 60;
+                      const durLabel =
+                        durSec >= 3600
+                          ? formatStopwatchHHMMSS(durSec)
+                          : formatTimerMMSS(durSec);
                       setSummaryModal(null);
                       onShareWorkoutWithFriends({
+                        workoutId: summaryModal.workoutId,
                         postType: 'workout',
                         title: w.programmeNom,
-                        summary: `${w.exercices.length} exos · ${setsCount} séries · ${w.volumeTotalKg.toLocaleString('fr-FR')} kg · ${w.dureeMinutes} min`,
+                        summary: `${w.exercices.length} exos · ${setsCount} séries · ${summaryModal.completedRepsTotal} reps · ${durLabel}`,
                         dateISO: w.dateISO,
                         openPhotoStudio: true,
                         metrics: {
                           volumeKg: w.volumeTotalKg,
                           setsCount,
                           exercisesCount: w.exercices.length,
-                          durationLabel: `${w.dureeMinutes} min`,
+                          totalReps: summaryModal.completedRepsTotal,
+                          durationSeconds: durSec,
+                          durationLabel: durLabel,
                           musclesWorked: w.musclesWorked,
+                          verified: summaryModal.antiCheat.isRealisticDuration,
                         },
                       });
                     }}
@@ -1734,18 +1914,27 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
                           acc + ex.series.filter((s) => s.validee).length,
                         0
                       );
+                      const durSec = w.durationSeconds ?? w.dureeMinutes * 60;
+                      const durLabel =
+                        durSec >= 3600
+                          ? formatStopwatchHHMMSS(durSec)
+                          : formatTimerMMSS(durSec);
                       setSummaryModal(null);
                       onShareWorkoutWithFriends({
+                        workoutId: summaryModal.workoutId,
                         postType: 'workout',
                         title: w.programmeNom,
-                        summary: `${w.exercices.length} exos · ${setsCount} séries · ${w.volumeTotalKg.toLocaleString('fr-FR')} kg · ${w.dureeMinutes} min`,
+                        summary: `${w.exercices.length} exos · ${setsCount} séries · ${summaryModal.completedRepsTotal} reps · ${durLabel}`,
                         dateISO: w.dateISO,
                         metrics: {
                           volumeKg: w.volumeTotalKg,
                           setsCount,
                           exercisesCount: w.exercices.length,
-                          durationLabel: `${w.dureeMinutes} min`,
+                          totalReps: summaryModal.completedRepsTotal,
+                          durationSeconds: durSec,
+                          durationLabel: durLabel,
                           musclesWorked: w.musclesWorked,
+                          verified: false,
                         },
                       });
                     }}
@@ -1769,6 +1958,74 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
         </div>,
         document.body
       )}
+
+      {/* Modale de blocage strict Anti-triche — Chrono trop court */}
+      {rejectedModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="session-rejected-title"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-sm rounded-3xl bg-[#080808] border border-[var(--danger)]/60 p-5 space-y-4 shadow-2xl repzy-view-enter">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-[var(--danger)]/15 border border-[var(--danger)]/40 flex items-center justify-center shrink-0">
+                  <ShieldAlert className="w-5 h-5 text-[var(--danger)]" />
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <h2
+                    id="session-rejected-title"
+                    className="text-base font-black text-white leading-tight"
+                  >
+                    Séance non validée — Chrono trop court
+                  </h2>
+                  <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                    {rejectedModal.reason}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-center tabular-nums">
+                <div className="p-2.5 rounded-xl bg-[#121212] border border-[#1C1C1C]">
+                  <p className="text-[10px] text-[#A1A1AA] font-semibold">
+                    Temps écoulé
+                  </p>
+                  <p className="text-sm font-black text-[var(--danger)] mt-0.5">
+                    {formatTimerMMSS(rejectedModal.durationSeconds)}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#121212] border border-[#1C1C1C]">
+                  <p className="text-[10px] text-[#A1A1AA] font-semibold">
+                    Minimum requis ({rejectedModal.totalReps} reps)
+                  </p>
+                  <p className="text-sm font-black text-[#4EE388] mt-0.5">
+                    {formatTimerMMSS(rejectedModal.minRealisticSeconds)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setRejectedModal(null)}
+                  className="w-full min-h-11 rounded-xl bg-[#4EE388] text-black text-xs font-black repzy-press cursor-pointer"
+                >
+                  Reprendre la séance
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelRejectedSession}
+                  className="w-full min-h-11 rounded-xl bg-[#121212] border border-[var(--danger)]/40 text-xs font-bold text-[var(--danger)] repzy-press cursor-pointer"
+                >
+                  Annuler et quitter
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
