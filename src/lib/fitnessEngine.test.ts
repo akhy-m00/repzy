@@ -1131,7 +1131,7 @@ describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () 
   const METERS_PER_DEG_LON = METERS_PER_DEG_LAT * Math.cos((BASE_LAT * Math.PI) / 180);
 
   it('Scénario 26 : GPS Immobile avec bruit aléatoire ±6 m -> strictement 0.00 km', () => {
-    const tracker = new PrecisionGpsTracker('course_exterieur', true);
+    const tracker = new PrecisionGpsTracker('course_exterieur');
     let t = 1_000_000;
 
     // 40 secondes immobile avec oscillations ±6 m autour du point fixe
@@ -1153,7 +1153,7 @@ describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () 
   });
 
   it('Scénario 27 : GPS Saut à froid (Cold-Start) de 45 m + course réelle de 1000 m -> 0.98 à 1.02 km', () => {
-    const tracker = new PrecisionGpsTracker('course_exterieur', true);
+    const tracker = new PrecisionGpsTracker('course_exterieur');
     let t = 2_000_000;
 
     // 2 premiers points à froid aberrants (saut de 45 m) -> doivent être ignorés
@@ -1194,7 +1194,7 @@ describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () 
   });
 
   it('Scénario 28 : GPS Trajectoire zig-zag avec bruit latéral ±4 m -> erreur < 2 % grâce à Kalman 2D', () => {
-    const tracker = new PrecisionGpsTracker('course_exterieur', true);
+    const tracker = new PrecisionGpsTracker('course_exterieur');
     let t = 3_000_000;
 
     // 2 points de cold-start
@@ -1222,8 +1222,8 @@ describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () 
     expect(errorPct).toBeLessThan(2);
   });
 
-  it('Scénario 29 : GPS Auto-Pause de 30 s (chrono actif figé + 0 km pendant arrêt, reprise auto)', () => {
-    const tracker = new PrecisionGpsTracker('course_exterieur', true);
+  it('Scénario 29 : Pause 100 % manuelle — arrêt de 30 s sans Auto-Pause (chrono continu, 0 km bruit, reprise fluide)', () => {
+    const tracker = new PrecisionGpsTracker('course_exterieur');
     let t = 4_000_000;
     const speedMps = 3.0; // 3 m/s
 
@@ -1247,13 +1247,12 @@ describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () 
       t += 1000;
     }
 
-    const distBeforePause = tracker.getTotalDistanceKm();
-    const activeSecBeforePause = tracker.getActiveDurationSeconds();
-    expect(distBeforePause).toBeGreaterThan(0.07);
-    expect(activeSecBeforePause).toBeGreaterThanOrEqual(28);
+    const distBeforeStop = tracker.getTotalDistanceKm();
+    const activeSecBeforeStop = tracker.getActiveDurationSeconds();
+    expect(distBeforeStop).toBeGreaterThan(0.07);
+    expect(activeSecBeforeStop).toBeGreaterThanOrEqual(28);
 
-    // Phase 2 : arrêt complet au feu rouge pendant 30 s (vitesse 0 m/s)
-    let sawAutoPause = false;
+    // Phase 2 : arrêt complet au feu rouge pendant 30 s (vitesse 0 m/s) -> AUCUNE pause automatique
     for (let s = 0; s < 30; s++) {
       const res = tracker.processPoint({
         lat: BASE_LAT + currentM / METERS_PER_DEG_LAT,
@@ -1262,20 +1261,18 @@ describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () 
         timestampMs: t,
         speedMps: 0,
       });
-      if (res.isAutoPaused) sawAutoPause = true;
+      expect(res.accepted).toBe(false);
+      expect(res.rejectReason).toBe('too_slow');
       t += 1000;
     }
 
-    expect(sawAutoPause).toBe(true);
-    expect(tracker.getIsAutoPaused()).toBe(true);
-    // Distance figée pendant l'arrêt
-    expect(tracker.getTotalDistanceKm()).toBeCloseTo(distBeforePause, 4);
-    // Le temps actif n'a augmenté que pendant les ~4 s avant déclenchement d'Auto-Pause (pas les 30 s)
-    expect(tracker.getActiveDurationSeconds()).toBeLessThanOrEqual(
-      activeSecBeforePause + 5
+    // Distance figée pendant l'arrêt (0 dérive GPS), mais le chrono actif continue sans jamais se mettre en pause
+    expect(tracker.getTotalDistanceKm()).toBeCloseTo(distBeforeStop, 4);
+    expect(tracker.getActiveDurationSeconds()).toBeGreaterThanOrEqual(
+      activeSecBeforeStop + 29
     );
 
-    // Phase 3 : reprise de la course 20 s (60 m) -> doit sortir d'Auto-Pause automatiquement
+    // Phase 3 : reprise de la course 20 s (60 m) -> crédite normalement la distance
     for (let s = 1; s <= 20; s++) {
       currentM += speedMps;
       tracker.processPoint({
@@ -1288,8 +1285,7 @@ describe('REPZY — Marge de Progression & Moteur GPS Apple Forme / Strava', () 
       t += 1000;
     }
 
-    expect(tracker.getIsAutoPaused()).toBe(false);
-    expect(tracker.getTotalDistanceKm()).toBeGreaterThan(distBeforePause + 0.045);
+    expect(tracker.getTotalDistanceKm()).toBeGreaterThan(distBeforeStop + 0.045);
   });
 });
 

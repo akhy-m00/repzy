@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Award,
+  Bell,
   Camera,
   Check,
   ChevronDown,
@@ -10,7 +11,9 @@ import {
   Disc,
   Dumbbell,
   Flag,
+  Hourglass,
   Minus,
+  Pause,
   Play,
   Plus,
   RotateCcw,
@@ -160,6 +163,62 @@ function triggerRestEndVibration(): void {
   }
 }
 
+type SessionClockMode = 'stopwatch' | 'countdown';
+
+const SESSION_TIMER_PRESETS_MIN = [20, 30, 40, 45, 60] as const;
+
+function formatMinutesLabel(minutes: number): string {
+  if (minutes === 60) return '1h';
+  if (minutes > 60 && minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes} min`;
+}
+
+function formatDurationAuto(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  return safe >= 3600 ? formatStopwatchHHMMSS(safe) : formatTimerMMSS(safe);
+}
+
+function triggerSessionCountdownAlert(soundOn: boolean): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([180, 90, 180, 90, 240]);
+    }
+  } catch {
+    // Silent fallback
+  }
+  if (!soundOn) return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const beep = (startOffset: number, freq: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + startOffset);
+      osc.stop(ctx.currentTime + startOffset + 0.16);
+    };
+    beep(0, 784);
+    beep(0.22, 1046.5);
+    window.setTimeout(() => {
+      try {
+        void ctx.close();
+      } catch {
+        // Ignore close error
+      }
+    }, 600);
+  } catch {
+    // Ignore audio context restrictions
+  }
+}
+
 export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   profile,
   activePlannedSession,
@@ -198,10 +257,13 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   const [openExIndex, setOpenExIndex] = useState<number | null>(0);
   const [showRestPanel, setShowRestPanel] = useState<boolean>(false);
 
-  // Mode "À la salle" : chronomètre global exact + Screen Wake Lock API
+  // Horloge Totale de Séance (Chrono libre ou Minuteur par durée choisie) + Pause propre
+  const [clockMode, setClockMode] = useState<SessionClockMode>('stopwatch');
+  const [targetMinutes, setTargetMinutes] = useState<number>(45);
   const [sessionActive, setSessionActive] = useState<boolean>(
     Boolean(activePlannedSession || activeProgramDay)
   );
+  const [sessionPaused, setSessionPaused] = useState<boolean>(false);
   const [startedAtMs, setStartedAtMs] = useState<number | null>(() =>
     activePlannedSession || activeProgramDay ? Date.now() : null
   );
@@ -209,9 +271,32 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     activePlannedSession || activeProgramDay ? new Date().toISOString() : null
   );
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [countdownFinishedBanner, setCountdownFinishedBanner] =
+    useState<boolean>(false);
+
+  const accumulatedActiveMsRef = useRef<number>(0);
+  const activeSegmentStartMsRef = useRef<number | null>(
+    activePlannedSession || activeProgramDay ? Date.now() : null
+  );
+  const countdownAlertedRef = useRef<boolean>(false);
   const wakeLockSentinelRef = useRef<{ release: () => Promise<void> } | null>(
     null
   );
+
+  const computeActiveElapsedSeconds = (nowMs = Date.now()): number => {
+    try {
+      const runningDelta =
+        activeSegmentStartMsRef.current !== null
+          ? Math.max(0, nowMs - activeSegmentStartMsRef.current)
+          : 0;
+      return Math.max(
+        0,
+        Math.floor((accumulatedActiveMsRef.current + runningDelta) / 1000)
+      );
+    } catch {
+      return Math.max(0, elapsedSeconds);
+    }
+  };
 
   // Alerte sonore activable / désactivable
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
@@ -323,6 +408,11 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       }
       if (!sessionActive) {
         const now = Date.now();
+        accumulatedActiveMsRef.current = 0;
+        activeSegmentStartMsRef.current = now;
+        countdownAlertedRef.current = false;
+        setCountdownFinishedBanner(false);
+        setSessionPaused(false);
         setSessionActive(true);
         setStartedAtMs(now);
         setStartedAtISO(new Date(now).toISOString());
@@ -331,14 +421,27 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     }
   }, [activePlannedSession, activeProgramDay, sessionActive]);
 
-  // Synchronise le chronomètre global (exact même après mise en veille)
+  // Synchronise l'Horloge Totale de Séance (exacte hors pause, même après mise en veille)
   useEffect(() => {
-    if (!sessionActive || startedAtMs === null) return;
+    if (!sessionActive || sessionPaused) return;
 
     const syncElapsed = () => {
-      setElapsedSeconds(
-        Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000))
-      );
+      try {
+        const nextElapsed = computeActiveElapsedSeconds(Date.now());
+        setElapsedSeconds(nextElapsed);
+
+        if (
+          clockMode === 'countdown' &&
+          nextElapsed >= targetMinutes * 60 &&
+          !countdownAlertedRef.current
+        ) {
+          countdownAlertedRef.current = true;
+          setCountdownFinishedBanner(true);
+          triggerSessionCountdownAlert(soundEnabledRef.current);
+        }
+      } catch {
+        // Silent timer protection
+      }
     };
     syncElapsed();
 
@@ -354,7 +457,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [sessionActive, startedAtMs]);
+  }, [sessionActive, sessionPaused, clockMode, targetMinutes]);
 
   // Synchronise le temps de repos par défaut avec la morphologie
   useEffect(() => {
@@ -481,9 +584,50 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
 
   const handleStartSession = () => {
     const now = Date.now();
+    accumulatedActiveMsRef.current = 0;
+    activeSegmentStartMsRef.current = now;
+    countdownAlertedRef.current = false;
+    setCountdownFinishedBanner(false);
+    setSessionPaused(false);
     setSessionActive(true);
     setStartedAtMs(now);
     setStartedAtISO(new Date(now).toISOString());
+    setElapsedSeconds(0);
+  };
+
+  const handleTogglePauseSession = () => {
+    if (!sessionActive) return;
+    try {
+      const now = Date.now();
+      if (!sessionPaused) {
+        if (activeSegmentStartMsRef.current !== null) {
+          accumulatedActiveMsRef.current += Math.max(
+            0,
+            now - activeSegmentStartMsRef.current
+          );
+          activeSegmentStartMsRef.current = null;
+        }
+        setElapsedSeconds(computeActiveElapsedSeconds(now));
+        setSessionPaused(true);
+      } else {
+        activeSegmentStartMsRef.current = now;
+        setSessionPaused(false);
+      }
+    } catch {
+      // Silent pause/resume protection
+    }
+  };
+
+  const resetSessionClock = () => {
+    accumulatedActiveMsRef.current = 0;
+    activeSegmentStartMsRef.current = null;
+    countdownAlertedRef.current = false;
+    setCountdownFinishedBanner(false);
+    setSessionPaused(false);
+    setSessionActive(false);
+    setTimerRunning(false);
+    setStartedAtMs(null);
+    setStartedAtISO(null);
     setElapsedSeconds(0);
   };
 
@@ -566,6 +710,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
 
     if (nextValid && !sessionActive) {
       handleStartSession();
+    } else if (nextValid && sessionPaused) {
+      handleTogglePauseSession();
     }
 
     setExercices((prev) =>
@@ -633,6 +779,8 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   const handleRecordFreeExercise = (payload: FreeLoggedExercisePayload) => {
     if (!sessionActive) {
       handleStartSession();
+    } else if (sessionPaused) {
+      handleTogglePauseSession();
     }
     setLoggedFreeExercises((prev) => [...prev, payload]);
     startRestTimer(trainingRec.reposSecondes);
@@ -794,9 +942,14 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
     const endedAtISO = endedAtDate.toISOString();
     const actualStartMs = startedAtMs ?? endedAtDate.getTime() - 60_000;
     const actualStartISO = startedAtISO ?? new Date(actualStartMs).toISOString();
+    const measuredActiveSeconds = computeActiveElapsedSeconds(
+      endedAtDate.getTime()
+    );
     const durationSeconds = Math.max(
       1,
-      Math.floor((endedAtDate.getTime() - actualStartMs) / 1000)
+      measuredActiveSeconds > 0
+        ? measuredActiveSeconds
+        : Math.floor((endedAtDate.getTime() - actualStartMs) / 1000)
     );
     const dureeMinutes = Math.max(1, Math.round(durationSeconds / 60));
 
@@ -869,11 +1022,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
       // Ignore refresh error
     }
 
-    setSessionActive(false);
-    setTimerRunning(false);
-    setStartedAtMs(null);
-    setStartedAtISO(null);
-    setElapsedSeconds(0);
+    resetSessionClock();
     setLoggedFreeExercises([]);
     setShowLoggedRecap(false);
     onClearActivePlannedSession?.();
@@ -892,11 +1041,7 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
 
   const handleCancelRejectedSession = () => {
     setRejectedModal(null);
-    setSessionActive(false);
-    setTimerRunning(false);
-    setStartedAtMs(null);
-    setStartedAtISO(null);
-    setElapsedSeconds(0);
+    resetSessionClock();
     setLoggedFreeExercises([]);
     setShowLoggedRecap(false);
     setExercices((prev) =>
@@ -912,251 +1057,497 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
   const timerPct =
     restDuration > 0 ? Math.round((restSecondsLeft / restDuration) * 100) : 0;
 
+  const targetTotalSeconds = targetMinutes * 60;
+  const countdownRemainingSeconds = Math.max(
+    0,
+    targetTotalSeconds - elapsedSeconds
+  );
+  const countdownOvertimeSeconds = Math.max(
+    0,
+    elapsedSeconds - targetTotalSeconds
+  );
+  const countdownProgressPct =
+    targetTotalSeconds > 0
+      ? Math.min(100, Math.round((elapsedSeconds / targetTotalSeconds) * 100))
+      : 0;
+
   return (
     <div className="space-y-3.5">
       {/* ====================================================================
-       * MICRO-PILULE DE REPOS DISCRÈTE (UNIQUEMENT PENDANT UN REPOS ACTIF)
+       * BARRE D'HORLOGE GLOBALE PERSISTANTE (STICKY PENDANT TOUTE LA SÉANCE)
        * ==================================================================== */}
-      {timerRunning && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="sticky top-0 z-20 -mx-4 px-4 h-10 bg-[#080808] border-b border-[#1C1C1C] flex items-center justify-between gap-2 relative"
-        >
-          <div className="flex items-center gap-2 text-xs font-extrabold tabular-nums">
-            <span className="w-2 h-2 rounded-full bg-[#4EE388] animate-pulse shrink-0" />
-            <span className="text-[#4EE388]">
-              Repos : {formatTimerMMSS(restSecondsLeft)}
-            </span>
-          </div>
+      {(sessionActive || timerRunning) && (
+        <div className="sticky top-0 z-30 -mx-4 bg-[#080808]/95 backdrop-blur-md border-b border-[var(--border-subtle)] shadow-lg">
+          {sessionActive && (
+            <div className="px-4 py-2.5 space-y-2 relative">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        sessionPaused
+                          ? 'bg-amber-400'
+                          : 'bg-[#4EE388] repzy-pulse-glow'
+                      }`}
+                    />
+                    {clockMode === 'countdown' ? (
+                      <>
+                        <span
+                          className={`text-lg font-black tracking-tight ${
+                            countdownRemainingSeconds === 0
+                              ? 'text-[#4EE388]'
+                              : 'text-white'
+                          }`}
+                        >
+                          {formatDurationAuto(countdownRemainingSeconds)}
+                        </span>
+                        {countdownOvertimeSeconds > 0 ? (
+                          <span className="text-[11px] font-extrabold text-amber-400">
+                            +{formatDurationAuto(countdownOvertimeSeconds)}
+                          </span>
+                        ) : null}
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-[#121212] border border-[#1C1C1C] text-[#A1A1A1]">
+                          Écoulé {formatDurationAuto(elapsedSeconds)}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-lg font-black tracking-tight text-white">
+                        {formatStopwatchHHMMSS(elapsedSeconds)}
+                      </span>
+                    )}
+                    <span
+                      className={`text-[10px] font-extrabold uppercase tracking-wide ${
+                        sessionPaused ? 'text-amber-400' : 'text-[#4EE388]'
+                      }`}
+                    >
+                      {sessionPaused ? 'En pause' : 'En cours'}
+                    </span>
+                  </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setTimerRunning(false);
-              setRestSecondsLeft(trainingRec.reposSecondes);
-              setRestDuration(trainingRec.reposSecondes);
-            }}
-            className="px-2.5 py-1 rounded-lg bg-[#121212] border border-[#1C1C1C] text-[11px] font-bold text-white hover:border-[#4EE388] transition cursor-pointer"
-          >
-            Passer
-          </button>
+                  <p className="text-[11px] text-[#A1A1A1] tabular-nums truncate mt-0.5">
+                    <strong className="text-white">
+                      {loggedExercisesCount} exo
+                      {loggedExercisesCount > 1 ? 's' : ''}
+                    </strong>{' '}
+                    •{' '}
+                    <strong className="text-[#4EE388]">
+                      {totalCompletedReps} reps
+                    </strong>{' '}
+                    • {completedSeriesCount} sér.
+                  </p>
+                </div>
 
-          <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#1C1C1C]">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowRestPanel((v) => !v)}
+                    aria-label="Minuteur de repos"
+                    className="min-h-9 px-2 rounded-xl bg-[#121212] border border-[#1C1C1C] text-[11px] font-bold text-white inline-flex items-center gap-1 tabular-nums cursor-pointer"
+                  >
+                    <Timer className="w-3.5 h-3.5 text-[#4EE388]" />
+                    {formatRestCompact(restSecondsLeft)}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleTogglePauseSession}
+                    aria-label={
+                      sessionPaused
+                        ? 'Reprendre l’horloge de séance'
+                        : 'Mettre en pause l’horloge de séance'
+                    }
+                    className={`min-h-9 px-2.5 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition ${
+                      sessionPaused
+                        ? 'bg-amber-500/15 border-amber-400/50 text-amber-300'
+                        : 'bg-[#121212] border-[#1C1C1C] text-white hover:border-[#4EE388]/50'
+                    }`}
+                  >
+                    {sessionPaused ? (
+                      <>
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Reprendre
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3.5 h-3.5" />
+                        Pause
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleFinishSession}
+                    disabled={completedSeriesCount === 0}
+                    className="min-h-9 px-3 rounded-xl bg-[#4EE388] text-black text-[11px] font-black inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed repzy-press"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    Fin séance totale
+                  </button>
+                </div>
+              </div>
+
+              {/* Alerte discrète lorsque le minuteur atteint 00:00 */}
+              {countdownFinishedBanner && clockMode === 'countdown' && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="px-2.5 py-1.5 rounded-xl bg-[#4EE388]/15 border border-[#4EE388]/40 flex items-center justify-between gap-2 text-[11px] font-bold text-[#4EE388]"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <Bell className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Durée cible atteinte (00:00) · Le chrono réel continue.
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCountdownFinishedBanner(false)}
+                    aria-label="Fermer la notification de minuteur"
+                    className="p-0.5 text-[#4EE388] hover:text-white cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {clockMode === 'countdown' && (
+                <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#1C1C1C]">
+                  <div
+                    className="h-full bg-[#4EE388] transition-all duration-500"
+                    style={{ width: `${countdownProgressPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Micro-pilule de repos discrète (empilée proprement sous l'horloge) */}
+          {timerRunning && (
             <div
-              className="h-full bg-[#4EE388] transition-all duration-300"
-              style={{ width: `${timerPct}%` }}
-            />
-          </div>
+              role="status"
+              aria-live="polite"
+              className="px-4 h-9 bg-[#0D0D0D] border-t border-[#1C1C1C] flex items-center justify-between gap-2 relative"
+            >
+              <div className="flex items-center gap-2 text-xs font-extrabold tabular-nums">
+                <span className="w-2 h-2 rounded-full bg-[#4EE388] animate-pulse shrink-0" />
+                <span className="text-[#4EE388]">
+                  Repos : {formatTimerMMSS(restSecondsLeft)}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTimerRunning(false);
+                  setRestSecondsLeft(trainingRec.reposSecondes);
+                  setRestDuration(trainingRec.reposSecondes);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#121212] border border-[#1C1C1C] text-[11px] font-bold text-white hover:border-[#4EE388] transition cursor-pointer"
+              >
+                Passer
+              </button>
+
+              <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#1C1C1C]">
+                <div
+                  className="h-full bg-[#4EE388] transition-all duration-300"
+                  style={{ width: `${timerPct}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* ====================================================================
-       * BANDEAU SUPÉRIEUR DE SÉANCE (CHRONO, RÉCAP DU JOUR & TERMINER)
+       * CONFIGURATION AVANT DÉMARRAGE : HORLOGE TOTALE DE SÉANCE
        * ==================================================================== */}
-      <section
-        className={`repzy-card p-3.5 space-y-3 transition ${
-          sessionActive ? 'border-[var(--accent)]/60' : ''
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 tabular-nums">
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  sessionActive
-                    ? 'bg-[var(--accent)] repzy-pulse-glow'
-                    : 'bg-[var(--text-muted)]'
-                }`}
-              />
-              <span className="text-lg sm:text-xl font-black tracking-tight">
-                {formatStopwatchHHMMSS(elapsedSeconds)}
-              </span>
-              {sessionActive && (
-                <span className="text-[11px] font-bold text-[var(--accent)]">
-                  En cours
-                </span>
-              )}
+      {!sessionActive && (
+        <section className="repzy-card p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="w-4 h-4 text-[var(--accent)] shrink-0" />
+              <h2 className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-primary)] truncate">
+                Horloge Totale de Séance
+              </h2>
             </div>
-            <p className="text-[11px] text-[var(--text-secondary)] tabular-nums truncate mt-0.5">
-              <strong className="text-[var(--text-primary)]">
-                {loggedExercisesCount} exercice
-                {loggedExercisesCount > 1 ? 's' : ''} enregistré
-                {loggedExercisesCount > 1 ? 's' : ''}
-              </strong>{' '}
-              • {completedSeriesCount} série{completedSeriesCount > 1 ? 's' : ''}{' '}
-              • {totalCompletedReps} reps •{' '}
-              {volumeTotalKg.toLocaleString('fr-FR')} kg
-            </p>
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setShowRestPanel((v) => !v)}
               aria-label="Minuteur de repos"
-              className="repzy-btn-secondary min-h-10 px-2.5 text-xs inline-flex items-center gap-1 tabular-nums cursor-pointer"
+              className="repzy-btn-secondary min-h-8 px-2.5 text-[11px] inline-flex items-center gap-1 tabular-nums cursor-pointer shrink-0"
             >
               <Timer className="w-3.5 h-3.5 text-[var(--accent)]" />
-              {formatRestCompact(restSecondsLeft)}
+              Repos {formatRestCompact(restSecondsLeft)}
             </button>
+          </div>
 
-            {!sessionActive ? (
+          {/* Sélecteur compact Chrono libre | Durée choisie */}
+          <div
+            role="tablist"
+            aria-label="Mode de l’horloge totale"
+            className="grid grid-cols-2 p-1 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={clockMode === 'stopwatch'}
+              onClick={() => setClockMode('stopwatch')}
+              className={`min-h-9 px-2 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                clockMode === 'stopwatch'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--accent)] border border-[var(--border-subtle)]'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              Chrono libre
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={clockMode === 'countdown'}
+              onClick={() => setClockMode('countdown')}
+              className={`min-h-9 px-2 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                clockMode === 'countdown'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--accent)] border border-[var(--border-subtle)]'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <Hourglass className="w-3.5 h-3.5" />
+              Durée choisie
+            </button>
+          </div>
+
+          {clockMode === 'stopwatch' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+              <div className="min-w-0">
+                <p className="text-xl font-black tracking-tight tabular-nums">
+                  00:00:00
+                </p>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  Compte ton temps réel jusqu’à « Fin séance totale »
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={handleStartSession}
-                className="repzy-btn-primary min-h-10 px-3.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                className="repzy-btn-primary min-h-10 px-4 text-xs inline-flex items-center gap-1.5 cursor-pointer shrink-0"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 Démarrer la séance
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleFinishSession}
-                disabled={completedSeriesCount === 0}
-                className="repzy-btn-primary min-h-10 px-3.5 text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <Flag className="w-3.5 h-3.5" />
-                Terminer
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Récapitulatif dépliable des exercices déjà validés aujourd'hui */}
-        {loggedFreeExercises.length > 0 && (
-          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
-            <button
-              type="button"
-              onClick={() => setShowLoggedRecap((v) => !v)}
-              className="w-full flex items-center justify-between text-xs font-bold text-[var(--accent)] cursor-pointer"
-            >
-              <span>
-                Voir les {loggedFreeExercises.length} exercice
-                {loggedFreeExercises.length > 1 ? 's' : ''} validé
-                {loggedFreeExercises.length > 1 ? 's' : ''} aujourd’hui (
-                {Array.from(workedMusclesToday).join(' + ')})
-              </span>
-              {showLoggedRecap ? (
-                <ChevronUp className="w-4 h-4 shrink-0" />
-              ) : (
-                <ChevronDown className="w-4 h-4 shrink-0" />
-              )}
-            </button>
-
-            {showLoggedRecap && (
-              <div className="space-y-1.5">
-                {loggedFreeExercises.map((item, idx) => (
-                  <div
-                    key={`${item.exerciceId}-${idx}`}
-                    className="px-2.5 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs tabular-nums"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold truncate">{item.nom}</p>
-                      <p className="text-[10px] text-[var(--text-secondary)]">
-                        {item.groupeMusculaire} · {item.series.length} séries
-                      </p>
-                    </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {/* Raccourcis rapides : 20, 30, 40, 45 min, 1h */}
+              <div className="flex flex-wrap gap-1.5">
+                {SESSION_TIMER_PRESETS_MIN.map((mins) => {
+                  const selected = targetMinutes === mins;
+                  return (
                     <button
+                      key={mins}
                       type="button"
-                      onClick={() => handleRemoveFreeExercise(idx)}
-                      aria-label={`Retirer ${item.nom}`}
-                      className="text-[var(--text-muted)] hover:text-[var(--danger)] p-1 cursor-pointer shrink-0"
+                      onClick={() => setTargetMinutes(mins)}
+                      className={`px-3 min-h-8 rounded-lg text-xs font-extrabold border transition tabular-nums cursor-pointer ${
+                        selected
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                          : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)]/50'
+                      }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {formatMinutesLabel(mins)}
                     </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
-            )}
-          </div>
-        )}
 
-        {/* Panneau Minuteur de repos compact (dépliable à la demande, défilement naturel) */}
-        {showRestPanel && (
-          <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-[var(--text-secondary)] tabular-nums">
-                Minuteur repos ({profile.morphologie}) :{' '}
-                <strong className="text-[var(--text-primary)]">
-                  {formatTimerMMSS(restSecondsLeft)}
-                </strong>
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (timerRunning) {
-                      setTimerRunning(false);
-                    } else {
-                      startRestTimer(
-                        restSecondsLeft > 0
-                          ? restSecondsLeft
-                          : trainingRec.reposSecondes
-                      );
+              {/* Ajusteur personnalisé (- / + par paliers de 5 min) + bouton Démarrer */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTargetMinutes((m) => Math.max(5, m - 5))
                     }
-                  }}
-                  className="repzy-btn-primary px-3 py-1.5 text-xs cursor-pointer"
-                >
-                  {timerRunning ? 'Pause' : 'Go'}
-                </button>
+                    aria-label="Retirer 5 minutes"
+                    className="w-8 h-8 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center cursor-pointer repzy-press"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="min-w-[64px] text-center text-sm font-black text-[var(--accent)]">
+                    {formatMinutesLabel(targetMinutes)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTargetMinutes((m) => Math.min(180, m + 5))
+                    }
+                    aria-label="Ajouter 5 minutes"
+                    className="w-8 h-8 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center cursor-pointer repzy-press"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => {
-                    setTimerRunning(false);
-                    setRestSecondsLeft(trainingRec.reposSecondes);
-                    setRestDuration(trainingRec.reposSecondes);
-                  }}
-                  aria-label="Réinitialiser le repos"
-                  className="repzy-btn-secondary p-1.5 cursor-pointer"
+                  onClick={handleStartSession}
+                  className="repzy-btn-primary min-h-10 px-4 text-xs inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  Démarrer ({formatMinutesLabel(targetMinutes)})
                 </button>
               </div>
             </div>
+          )}
+        </section>
+      )}
 
-            <div className="grid grid-cols-3 gap-2">
+      {/* ====================================================================
+       * RÉCAPITULATIF DÉPLIABLE & PANNEAU MINUTEUR DE REPOS
+       * ==================================================================== */}
+      {(loggedFreeExercises.length > 0 || showRestPanel) && (
+        <section className="repzy-card p-3.5 space-y-3">
+          {/* Récapitulatif dépliable des exercices déjà validés aujourd'hui */}
+          {loggedFreeExercises.length > 0 && (
+            <div className="space-y-2">
               <button
                 type="button"
-                onClick={() => setRestSecondsLeft((s) => Math.max(0, s - 15))}
-                className="repzy-btn-secondary min-h-9 text-xs tabular-nums cursor-pointer"
+                onClick={() => setShowLoggedRecap((v) => !v)}
+                className="w-full flex items-center justify-between text-xs font-bold text-[var(--accent)] cursor-pointer"
               >
-                -15s
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRestSecondsLeft((s) => s + 15);
-                  setRestDuration((d) => Math.max(d, restSecondsLeft + 15));
-                }}
-                className="repzy-btn-secondary min-h-9 text-xs tabular-nums cursor-pointer"
-              >
-                +15s
-              </button>
-              <button
-                type="button"
-                onClick={() => setSoundEnabled((v) => !v)}
-                className={`repzy-btn-secondary min-h-9 text-xs inline-flex items-center justify-center gap-1 cursor-pointer ${
-                  soundEnabled
-                    ? 'text-[var(--accent)]'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                {soundEnabled ? (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5" /> Son
-                  </>
+                <span>
+                  Voir les {loggedFreeExercises.length} exercice
+                  {loggedFreeExercises.length > 1 ? 's' : ''} validé
+                  {loggedFreeExercises.length > 1 ? 's' : ''} aujourd’hui (
+                  {Array.from(workedMusclesToday).join(' + ')})
+                </span>
+                {showLoggedRecap ? (
+                  <ChevronUp className="w-4 h-4 shrink-0" />
                 ) : (
-                  <>
-                    <VolumeX className="w-3.5 h-3.5" /> Muet
-                  </>
+                  <ChevronDown className="w-4 h-4 shrink-0" />
                 )}
               </button>
+
+              {showLoggedRecap && (
+                <div className="space-y-1.5">
+                  {loggedFreeExercises.map((item, idx) => (
+                    <div
+                      key={`${item.exerciceId}-${idx}`}
+                      className="px-2.5 py-2 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs tabular-nums"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold truncate">{item.nom}</p>
+                        <p className="text-[10px] text-[var(--text-secondary)]">
+                          {item.groupeMusculaire} · {item.series.length} séries
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFreeExercise(idx)}
+                        aria-label={`Retirer ${item.nom}`}
+                        className="text-[var(--text-muted)] hover:text-[var(--danger)] p-1 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
-        )}
-      </section>
+          )}
+
+          {/* Panneau Minuteur de repos compact (dépliable à la demande, défilement naturel) */}
+          {showRestPanel && (
+            <div
+              className={`space-y-2 ${
+                loggedFreeExercises.length > 0
+                  ? 'pt-2.5 border-t border-[var(--border-subtle)]'
+                  : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[var(--text-secondary)] tabular-nums">
+                  Minuteur repos ({profile.morphologie}) :{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {formatTimerMMSS(restSecondsLeft)}
+                  </strong>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (timerRunning) {
+                        setTimerRunning(false);
+                      } else {
+                        startRestTimer(
+                          restSecondsLeft > 0
+                            ? restSecondsLeft
+                            : trainingRec.reposSecondes
+                        );
+                      }
+                    }}
+                    className="repzy-btn-primary px-3 py-1.5 text-xs cursor-pointer"
+                  >
+                    {timerRunning ? 'Pause' : 'Go'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTimerRunning(false);
+                      setRestSecondsLeft(trainingRec.reposSecondes);
+                      setRestDuration(trainingRec.reposSecondes);
+                    }}
+                    aria-label="Réinitialiser le repos"
+                    className="repzy-btn-secondary p-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRestSecondsLeft((s) => Math.max(0, s - 15))}
+                  className="repzy-btn-secondary min-h-9 text-xs tabular-nums cursor-pointer"
+                >
+                  -15s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRestSecondsLeft((s) => s + 15);
+                    setRestDuration((d) => Math.max(d, restSecondsLeft + 15));
+                  }}
+                  className="repzy-btn-secondary min-h-9 text-xs tabular-nums cursor-pointer"
+                >
+                  +15s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSoundEnabled((v) => !v)}
+                  className={`repzy-btn-secondary min-h-9 text-xs inline-flex items-center justify-center gap-1 cursor-pointer ${
+                    soundEnabled
+                      ? 'text-[var(--accent)]'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5" /> Son
+                    </>
+                  ) : (
+                    <>
+                      <VolumeX className="w-3.5 h-3.5" /> Muet
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* ====================================================================
        * SÉLECTEUR DE MODE SIMPLE : TOUTES LES ACTIVITÉS (LIBRE) | MON PROGRAMME
@@ -1685,17 +2076,17 @@ export const LiveWorkoutTab: React.FC<LiveWorkoutTabProps> = ({
         </>
       )}
 
-      {/* Bouton Terminer & Enregistrer la journée en bas d'écran */}
+      {/* Bouton Fin séance totale en bas d'écran */}
       <button
         type="button"
         onClick={handleFinishSession}
         disabled={completedSeriesCount === 0}
-        className="repzy-btn-primary w-full py-4 text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+        className="repzy-btn-primary w-full py-4 text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
       >
         <Flag className="w-4 h-4" />
-        Terminer &amp; Enregistrer la journée ({loggedExercisesCount} exo
-        {loggedExercisesCount > 1 ? 's' : ''} • {completedSeriesCount} série
-        {completedSeriesCount > 1 ? 's' : ''})
+        Fin séance totale ({loggedExercisesCount} exo
+        {loggedExercisesCount > 1 ? 's' : ''} • {totalCompletedReps} reps
+        {sessionActive ? ` • ${formatDurationAuto(elapsedSeconds)}` : ''})
       </button>
 
       {/* Modale Calculateur de Disques */}

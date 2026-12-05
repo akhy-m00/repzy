@@ -8,6 +8,7 @@ import {
   Send,
   Share2,
   Sparkles,
+  Sun,
   SwitchCamera,
   X,
 } from 'lucide-react';
@@ -63,7 +64,7 @@ const PRESET_POSITIONS: Array<{
 }> = [
   { key: 'bottom', label: 'En bas', x: 0.5, y: 0.84 },
   { key: 'middle', label: 'Au milieu', x: 0.5, y: 0.5 },
-  { key: 'top', label: 'En haut', x: 0.5, y: 0.16 },
+  { key: 'top', label: 'En haut', x: 0.5, y: 0.22 },
 ];
 
 // Tracé stylisé minimaliste de parcours utilisé pour les courses manuelles sans GPS
@@ -177,7 +178,20 @@ function buildDisplayStats(activity: ActivityPhotoData): {
       : setsCount !== undefined
         ? `${setsCount} séries`
         : activity.summary || 'Séance validée';
-  const dur = activity.metrics.durationLabel || '00:00';
+  const durFromSeconds = (() => {
+    const sec = activity.metrics.durationSeconds;
+    if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) {
+      return '';
+    }
+    const whole = Math.floor(sec);
+    const h = Math.floor(whole / 3600);
+    const m = Math.floor((whole % 3600) / 60);
+    const s = whole % 60;
+    return h > 0
+      ? `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+      : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  })();
+  const dur = activity.metrics.durationLabel || durFromSeconds || '00:00';
 
   return {
     isCardio: false,
@@ -186,11 +200,17 @@ function buildDisplayStats(activity: ActivityPhotoData): {
     primaryValue,
     secondaryStats: [
       { label: 'EXERCICES', value: exSummary },
-      { label: 'CHRONO', value: dur },
+      { label: 'TEMPS TOTAL', value: dur },
     ],
     subtitle: `${activity.handle} · ${activity.dateISO}`,
   };
 }
+
+const STORY_WIDTH = 1080;
+const STORY_HEIGHT = 1920;
+const CANVAS_FONT_FAMILY =
+  'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const BRIGHTEN_CSS_FILTER = 'brightness(1.14) contrast(1.06) saturate(1.04)';
 
 const REPZY_LOGO_PATHS = [
   'M18 0H142C179 0 202 22 202 52C202 79 181 98 152 98H146V37H54L18 0Z',
@@ -211,7 +231,7 @@ function drawRepzyCanvasLogo(
   ctx.save();
   ctx.translate(x, y);
 
-  // Vrai symbole vectoriel officiel [R] de RepzyLogo (viewBox 214x179)
+  // Vrai symbole vectoriel officiel [R] de RepzyLogo (100 % vectoriel hors-ligne, viewBox 214x179)
   ctx.save();
   ctx.scale(scale, scale);
   ctx.fillStyle = '#4EE388';
@@ -223,20 +243,29 @@ function drawRepzyCanvasLogo(
         // Ignore unsupported SVG path syntax
       }
     }
+  } else {
+    // Fallback vectoriel minimal si Path2D indisponible
+    ctx.fillRect(18, 0, 140, 38);
+    ctx.fillRect(18, 0, 38, 179);
   }
   ctx.restore();
 
-  // Lettres EPZY fusionnées juste à côté (Space Grotesk, adaptées Blanc / Noir)
+  // Lettres EPZY fusionnées juste à côté (polices système locales, 100 % hors-ligne)
   const fontSize = Math.round(height * 0.84);
   const wordX = symbolW + Math.max(2, Math.round(height * 0.08));
   const wordY = height * 0.54;
 
   ctx.fillStyle = textColor;
-  ctx.font = `700 ${fontSize}px "Space Grotesk", "Inter", sans-serif`;
+  ctx.font = `800 ${fontSize}px ${CANVAS_FONT_FAMILY}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   if ('letterSpacing' in ctx) {
-    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${(0.05 * fontSize).toFixed(2)}px`;
+    try {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+        `${(0.05 * fontSize).toFixed(2)}px`;
+    } catch {
+      // Ignore unsupported letterSpacing
+    }
   }
   ctx.fillText('EPZY', wordX, wordY);
   ctx.restore();
@@ -311,72 +340,137 @@ function renderFinalCanvas(
   img: HTMLImageElement,
   activity: ActivityPhotoData,
   pos: { x: number; y: number },
-  textTone: OverlayTextColor
+  textTone: OverlayTextColor,
+  brightenPhoto: boolean
 ): string {
-  const maxDim = 1080;
-  const ratio = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
-  const w = Math.max(480, Math.round(img.naturalWidth * ratio));
-  const h = Math.max(480, Math.round(img.naturalHeight * ratio));
+  const w = STORY_WIDTH;
+  const h = STORY_HEIGHT;
 
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
 
-  // 1. Dessine la photo d'origine plein cadre (100 % visible)
-  ctx.drawImage(img, 0, 0, w, h);
+  // Lissage haute précision pour une netteté Full HD sans pixelisation
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
 
-  // 2. Prépare les métriques et la palette Blanc / Noir avec ombre ou halo adapté
+  // Fond noir de sécurité avant dessin cover
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, w, h);
+
+  // 1. Recadrage propre en object-fit: cover centré (0 déformation, 100 % luminosité naturelle)
+  const srcW = img.naturalWidth || img.width || w;
+  const srcH = img.naturalHeight || img.height || h;
+  const targetRatio = w / h; // 9:16
+  const srcRatio = srcW / srcH;
+
+  let sx = 0;
+  let sy = 0;
+  let sWidth = srcW;
+  let sHeight = srcH;
+  if (srcRatio > targetRatio) {
+    sWidth = srcH * targetRatio;
+    sx = (srcW - sWidth) / 2;
+  } else if (srcRatio < targetRatio) {
+    sHeight = srcW / targetRatio;
+    sy = (srcH - sHeight) / 2;
+  }
+
+  let appliedNativeFilter = false;
+  ctx.save();
+  if (brightenPhoto && 'filter' in ctx) {
+    try {
+      ctx.filter = BRIGHTEN_CSS_FILTER;
+      appliedNativeFilter = ctx.filter !== 'none';
+    } catch {
+      appliedNativeFilter = false;
+    }
+  }
+  ctx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, w, h);
+  ctx.restore();
+
+  // Fallback doux pour navigateurs sans ctx.filter (ex. anciens WebViews iOS)
+  if (brightenPhoto && !appliedNativeFilter) {
+    ctx.save();
+    try {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.fillRect(0, 0, w, h);
+    } catch {
+      // Ignore unsupported composite mode
+    }
+    ctx.restore();
+  }
+
+  // 2. Dégradés discrets uniquement en haut (logo) et en bas (~30 % inférieurs pour les stats)
+  //    Le centre de la photo (16 % -> 68 %) reste à 100 % sans aucun voile sombre.
+  const isWhite = textTone === 'white';
+  const topGrad = ctx.createLinearGradient(0, 0, 0, Math.round(h * 0.16));
+  if (isWhite) {
+    topGrad.addColorStop(0, 'rgba(0, 0, 0, 0.42)');
+    topGrad.addColorStop(0.6, 'rgba(0, 0, 0, 0.16)');
+    topGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  } else {
+    topGrad.addColorStop(0, 'rgba(255, 255, 255, 0.46)');
+    topGrad.addColorStop(0.6, 'rgba(255, 255, 255, 0.16)');
+    topGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  }
+  ctx.fillStyle = topGrad;
+  ctx.fillRect(0, 0, w, Math.round(h * 0.16));
+
+  const bottomStartY = Math.round(h * 0.68);
+  const bottomGrad = ctx.createLinearGradient(0, bottomStartY, 0, h);
+  if (isWhite) {
+    bottomGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    bottomGrad.addColorStop(0.45, 'rgba(0, 0, 0, 0.38)');
+    bottomGrad.addColorStop(1, 'rgba(0, 0, 0, 0.72)');
+  } else {
+    bottomGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    bottomGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.42)');
+    bottomGrad.addColorStop(1, 'rgba(255, 255, 255, 0.76)');
+  }
+  ctx.fillStyle = bottomGrad;
+  ctx.fillRect(0, bottomStartY, w, h - bottomStartY);
+
+  // 3. Métriques et palette Blanc / Noir avec ombre légère
   const stats = buildDisplayStats(activity);
   const route = extractNormalizedRoute(activity.metrics.routePoints);
-  const isWhite = textTone === 'white';
   const mainTextColor = isWhite ? '#FFFFFF' : '#0A0A0A';
   const subTextColor = isWhite
-    ? 'rgba(255, 255, 255, 0.88)'
-    : 'rgba(10, 10, 10, 0.82)';
+    ? 'rgba(255, 255, 255, 0.90)'
+    : 'rgba(10, 10, 10, 0.84)';
   const labelTextColor = isWhite
     ? 'rgba(255, 255, 255, 0.78)'
     : 'rgba(10, 10, 10, 0.72)';
 
-  const blockW = Math.round(w * 0.84);
-  const blockH = Math.round(w * (stats.isCardio ? 0.30 : 0.26));
+  const padX = Math.round(w * 0.065); // ~70 px
 
-  // Coordonnées centrées sur pos (x, y) et contraintes à l'intérieur de la photo
-  const marginX = Math.round(w * 0.04);
-  const marginY = Math.round(h * 0.035);
-  const left = Math.max(
-    marginX,
-    Math.min(w - blockW - marginX, Math.round(pos.x * w - blockW / 2))
-  );
-  const top = Math.max(
-    marginY,
-    Math.min(h - blockH - marginY, Math.round(pos.y * h - blockH / 2))
-  );
-
+  // Bandeau supérieur discret : Logo [R]EPZY + badge VÉRIFIÉ + handle/date
   ctx.save();
   ctx.shadowColor = isWhite
-    ? 'rgba(0, 0, 0, 0.65)'
+    ? 'rgba(0, 0, 0, 0.55)'
     : 'rgba(255, 255, 255, 0.45)';
-  ctx.shadowBlur = Math.round(w * (isWhite ? 0.015 : 0.012));
+  ctx.shadowBlur = 14;
   ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = isWhite ? Math.round(w * 0.003) : 0;
+  ctx.shadowOffsetY = isWhite ? 3 : 0;
 
-  // Ligne supérieure : Logo [R]EPZY + badge VÉRIFIÉ éventuel + handle/date
-  const logoH = Math.round(w * 0.042);
-  drawRepzyCanvasLogo(ctx, left, top, logoH, mainTextColor);
+  const headerTop = Math.round(h * 0.042); // ~80 px
+  const logoH = 54;
+  drawRepzyCanvasLogo(ctx, padX, headerTop, logoH, mainTextColor);
 
   if (stats.isVerified) {
-    const badgeFontSize = Math.round(w * 0.018);
+    const badgeFontSize = 22;
     const badgeText = '✓ VÉRIFIÉ';
     ctx.save();
     ctx.shadowColor = 'transparent';
-    ctx.font = `900 ${badgeFontSize}px "Inter", sans-serif`;
+    ctx.font = `900 ${badgeFontSize}px ${CANVAS_FONT_FAMILY}`;
     const badgeTextW = ctx.measureText(badgeText).width;
-    const badgePadX = Math.round(w * 0.012);
+    const badgePadX = 18;
     const badgeW = badgeTextW + badgePadX * 2;
-    const badgeH = Math.round(logoH * 0.78);
-    const badgeX = left + Math.round(logoH * 3.85);
-    const badgeY = top + Math.round((logoH - badgeH) / 2);
+    const badgeH = 40;
+    const badgeX = padX + Math.round(logoH * 4.15);
+    const badgeY = headerTop + Math.round((logoH - badgeH) / 2);
     const r = Math.round(badgeH / 2);
 
     ctx.fillStyle = '#4EE388';
@@ -401,67 +495,102 @@ function renderFinalCanvas(
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY + badgeH / 2 + 0.5);
+    ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1);
     ctx.restore();
   }
 
   ctx.fillStyle = subTextColor;
-  ctx.font = `700 ${Math.round(w * 0.023)}px "Inter", sans-serif`;
+  ctx.font = `700 26px ${CANVAS_FONT_FAMILY}`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';
-  ctx.fillText(stats.subtitle, left + blockW, top + Math.round(logoH / 2));
+  ctx.fillText(activity.handle, w - padX, headerTop + Math.round(logoH / 2));
+  ctx.restore();
+
+  // 4. Bloc statistiques positionné (par défaut dans le tiers inférieur ~30 %, déplaçable au doigt)
+  const blockW = w - padX * 2;
+  const blockH = stats.isCardio ? 360 : 320;
+  const marginX = padX;
+  const minTopY = headerTop + logoH + 48;
+  const maxTopY = h - blockH - Math.round(h * 0.048);
+  const left = Math.max(
+    marginX,
+    Math.min(w - blockW - marginX, Math.round(pos.x * w - blockW / 2))
+  );
+  const top = Math.max(
+    minTopY,
+    Math.min(maxTopY, Math.round(pos.y * h - blockH / 2))
+  );
+
+  ctx.save();
+  ctx.shadowColor = isWhite
+    ? 'rgba(0, 0, 0, 0.65)'
+    : 'rgba(255, 255, 255, 0.5)';
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = isWhite ? 4 : 0;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
 
-  const contentTop = top + logoH + Math.round(w * 0.024);
-  const routeSize = stats.isCardio ? Math.round(w * 0.21) : 0;
-  const statsMaxW = stats.isCardio ? blockW - routeSize - Math.round(w * 0.03) : blockW;
+  const routeSize = stats.isCardio ? 240 : 0;
+  const statsMaxW = stats.isCardio ? blockW - routeSize - 32 : blockW;
 
-  // Valeur principale (Distance ou Volume)
-  ctx.fillStyle = '#4EE388';
-  ctx.font = `800 ${Math.round(w * 0.021)}px "Inter", sans-serif`;
-  ctx.fillText(stats.primaryLabel, left, contentTop);
-
-  ctx.fillStyle = mainTextColor;
-  ctx.font = `900 ${Math.round(w * 0.072)}px "Inter", sans-serif`;
+  // Date & titre discret au-dessus de la métrique principale
+  ctx.fillStyle = subTextColor;
+  ctx.font = `700 26px ${CANVAS_FONT_FAMILY}`;
   ctx.fillText(
-    stats.primaryValue,
+    `${activity.dateISO} · ${activity.title}`,
     left,
-    contentTop + Math.round(w * 0.026),
+    top,
     statsMaxW
   );
 
-  // 2 métriques secondaires alignées sous la valeur principale
-  const subTop = contentTop + Math.round(w * 0.115);
+  // Valeur principale (Total Répétitions / Distance / Volume)
+  const primaryTop = top + 46;
+  ctx.fillStyle = '#4EE388';
+  ctx.font = `800 24px ${CANVAS_FONT_FAMILY}`;
+  ctx.fillText(stats.primaryLabel, left, primaryTop);
+
+  ctx.fillStyle = mainTextColor;
+  ctx.font = `900 88px ${CANVAS_FONT_FAMILY}`;
+  ctx.fillText(stats.primaryValue, left, primaryTop + 32, statsMaxW);
+
+  // 2 métriques secondaires alignées sous la valeur principale (Exercices + Temps total / Allure)
+  const subTop = primaryTop + 146;
   const colW = Math.round(statsMaxW / 2);
   stats.secondaryStats.forEach((item, idx) => {
     const cx = left + idx * colW;
     ctx.fillStyle = labelTextColor;
-    ctx.font = `700 ${Math.round(w * 0.02)}px "Inter", sans-serif`;
+    ctx.font = `700 23px ${CANVAS_FONT_FAMILY}`;
     ctx.fillText(item.label, cx, subTop);
 
     ctx.fillStyle = idx === 1 ? '#4EE388' : mainTextColor;
-    ctx.font = `800 ${Math.round(w * 0.04)}px "Inter", sans-serif`;
-    ctx.fillText(item.value, cx, subTop + Math.round(w * 0.025), colW - 8);
+    ctx.font = `800 46px ${CANVAS_FONT_FAMILY}`;
+    ctx.fillText(item.value, cx, subTop + 32, colW - 12);
   });
 
   // Tracé GPS vectoriel à droite pour les sorties cardio
   if (stats.isCardio) {
     const rx = left + blockW - routeSize;
-    const ry = contentTop - Math.round(w * 0.005);
+    const ry = primaryTop + 12;
     drawCanvasRouteTrace(ctx, route.points, rx, ry, routeSize, routeSize);
   }
 
   ctx.restore();
 
-  // Compression adaptative JPEG pour garantir un poids < 250 Ko (rapide en 3G/4G)
-  const maxChars = 320_000; // ~240 Ko binaires en base64
-  const qualities = [0.82, 0.72, 0.62, 0.5];
-  for (const q of qualities) {
-    const out = canvas.toDataURL('image/jpeg', q);
-    if (out.length <= maxChars) return out;
+  // Export JPEG haute qualité (0.95) pour un rendu Story 9:16 Full HD ultra net
+  try {
+    const hdOut = canvas.toDataURL('image/jpeg', 0.95);
+    if (hdOut && hdOut.startsWith('data:image/')) {
+      return hdOut;
+    }
+  } catch {
+    // Fallback qualité standard si mémoire contrainte
   }
-  return canvas.toDataURL('image/jpeg', 0.42);
+  try {
+    return canvas.toDataURL('image/jpeg', 0.9);
+  } catch {
+    return '';
+  }
 }
 
 export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
@@ -479,6 +608,7 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
     y: 0.84,
   });
   const [textTone, setTextTone] = useState<OverlayTextColor>('white');
+  const [brightenPhoto, setBrightenPhoto] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState(false);
   const [caption, setCaption] = useState<string>('');
   const [publishing, setPublishing] = useState<boolean>(false);
@@ -525,7 +655,7 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
 
     return {
       x: Math.max(halfW, Math.min(1 - halfW, rawX)),
-      y: Math.max(halfH, Math.min(1 - halfH, rawY)),
+      y: Math.max(Math.max(0.18, halfH), Math.min(1 - halfH, rawY)),
     };
   }, []);
 
@@ -572,24 +702,40 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
   };
 
   const handleSelectPhotoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result);
-      const img = new Image();
-      img.onload = () => {
-        setSourceImg(img);
-        setPhotoPreviewUrl(dataUrl);
-        setOverlayPos({ x: 0.5, y: 0.84 });
+    try {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const dataUrl = String(reader.result ?? '');
+          if (!dataUrl) {
+            onNotify?.('Impossible de lire cette photo.');
+            return;
+          }
+          const img = new Image();
+          img.onload = () => {
+            setSourceImg(img);
+            setPhotoPreviewUrl(dataUrl);
+            setOverlayPos({ x: 0.5, y: 0.84 });
+          };
+          img.onerror = () => {
+            onNotify?.('Impossible de lire cette photo.');
+          };
+          img.src = dataUrl;
+        } catch {
+          onNotify?.('Impossible de charger cette photo.');
+        }
       };
-      img.onerror = () => {
-        onNotify?.('Impossible de lire cette photo.');
+      reader.onerror = () => {
+        onNotify?.('Impossible de lire ce fichier image.');
       };
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+      reader.readAsDataURL(file);
+    } catch {
+      onNotify?.('Erreur lors de la sélection de la photo.');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const buildExportImage = (): string | null => {
@@ -600,7 +746,8 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
         sourceImg,
         activity,
         overlayPos,
-        textTone
+        textTone,
+        brightenPhoto
       );
       return rendered || null;
     } catch {
@@ -655,9 +802,12 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
 
   const handleSaveToPhone = async () => {
     const rendered = buildExportImage();
-    if (!rendered) return;
+    if (!rendered) {
+      onNotify?.('Impossible de générer la Photo Finish.');
+      return;
+    }
     await persistOfflineCopy(rendered);
-    const fileName = `REPZY-Photo-Finish-${activity.dateISO}.jpg`;
+    const fileName = `REPZY-Story-HD-${activity.dateISO}.jpg`;
 
     try {
       const res = await fetch(rendered);
@@ -681,11 +831,17 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
       // Fallback vers téléchargement direct si annulation ou partage non supporté
     }
 
-    const a = document.createElement('a');
-    a.href = rendered;
-    a.download = fileName;
-    a.click();
-    onNotify?.('Photo Finish enregistrée sur ton téléphone !');
+    try {
+      const a = document.createElement('a');
+      a.href = rendered;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      onNotify?.('Photo Finish Story HD enregistrée sur ton téléphone !');
+    } catch {
+      onNotify?.('Photo sauvegardée hors-ligne dans REPZY.');
+    }
   };
 
   return (
@@ -770,29 +926,107 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
         </button>
       </div>
 
-      {/* Zone interactive plein cadre + bloc transparent déplaçable au doigt */}
+      {/* Zone interactive format Story 9:16 Full HD (1080×1920) + bloc déplaçable */}
       {photoPreviewUrl ? (
         <div className="space-y-3">
           <div className="flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
             <Move className="w-3.5 h-3.5 text-[var(--accent)]" />
             <span>
-              Glisse le bloc [R]EPZY au doigt pour le placer où tu veux
+              Format Story 9:16 Full HD · Glisse le bloc stats au doigt
             </span>
           </div>
 
           <div className="flex justify-center w-full">
             <div
               ref={stageRef}
-              className="relative inline-block max-w-full rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-[#000000] select-none"
+              className="relative w-full max-w-[330px] aspect-[9/16] rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-[#000000] select-none"
             >
               <img
                 src={photoPreviewUrl}
-                alt="Photo Finish REPZY"
+                alt="Photo Finish REPZY Story 9:16"
                 draggable={false}
-                className="block max-h-[60dvh] w-auto max-w-full pointer-events-none select-none"
+                style={{
+                  filter: brightenPhoto ? BRIGHTEN_CSS_FILTER : 'none',
+                }}
+                className="w-full h-full object-cover object-center pointer-events-none select-none transition-[filter] duration-200"
               />
 
-              {/* Bloc 100 % transparent : Stats + Tracé GPS + [R]EPZY (impossible à supprimer) */}
+              {/* Dégradé discret en haut (uniquement derrière [R]EPZY & VÉRIFIÉ — centre 100 % clair) */}
+              <div
+                aria-hidden="true"
+                style={{
+                  background:
+                    textTone === 'white'
+                      ? 'linear-gradient(to bottom, rgba(0,0,0,0.42) 0%, rgba(0,0,0,0.16) 60%, rgba(0,0,0,0) 100%)'
+                      : 'linear-gradient(to bottom, rgba(255,255,255,0.46) 0%, rgba(255,255,255,0.16) 60%, rgba(255,255,255,0) 100%)',
+                }}
+                className="pointer-events-none absolute inset-x-0 top-0 h-[16%]"
+              />
+
+              {/* Dégradé propre en bas (~30 % inférieurs pour la lisibilité des stats) */}
+              <div
+                aria-hidden="true"
+                style={{
+                  background:
+                    textTone === 'white'
+                      ? 'linear-gradient(to top, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.38) 55%, rgba(0,0,0,0) 100%)'
+                      : 'linear-gradient(to top, rgba(255,255,255,0.76) 0%, rgba(255,255,255,0.42) 55%, rgba(255,255,255,0) 100%)',
+                }}
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-[32%]"
+              />
+
+              {/* Bandeau supérieur fixe : Vrai logo vectoriel [R]EPZY + badge VÉRIFIÉ + handle */}
+              <div
+                style={{
+                  filter:
+                    textTone === 'white'
+                      ? 'drop-shadow(0 2px 5px rgba(0, 0, 0, 0.55))'
+                      : 'drop-shadow(0 1px 4px rgba(255, 255, 255, 0.45))',
+                }}
+                className="pointer-events-none absolute inset-x-0 top-0 px-[6.5%] pt-[4.2%] flex items-center justify-between gap-2"
+              >
+                <div className="inline-flex items-center gap-0.5 shrink-0">
+                  <svg
+                    viewBox="0 0 214 179"
+                    fill="none"
+                    xmlns="http://www.w3.org/2000/svg"
+                    aria-hidden="true"
+                    className="h-[17px] sm:h-[19px] w-auto shrink-0"
+                  >
+                    <g fill="#4EE388">
+                      {REPZY_LOGO_PATHS.map((d) => (
+                        <path key={d} d={d} />
+                      ))}
+                    </g>
+                  </svg>
+                  <span
+                    style={{
+                      color: textTone === 'white' ? '#FFFFFF' : '#0A0A0A',
+                    }}
+                    className="font-brand font-extrabold tracking-wider uppercase leading-none translate-y-[0.5px] text-[14px] sm:text-[16px]"
+                  >
+                    EPZY
+                  </span>
+                  {displayStats.isVerified && (
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-[#4EE388] text-black text-[8px] sm:text-[9px] font-black tracking-wide uppercase leading-none">
+                      ✓ VÉRIFIÉ
+                    </span>
+                  )}
+                </div>
+                <span
+                  style={{
+                    color:
+                      textTone === 'white'
+                        ? 'rgba(255, 255, 255, 0.90)'
+                        : 'rgba(10, 10, 10, 0.84)',
+                  }}
+                  className="text-[10px] font-bold truncate"
+                >
+                  {activity.handle}
+                </span>
+              </div>
+
+              {/* Bloc stats transparent déplaçable au doigt */}
               <div
                 ref={overlayRef}
                 onPointerDown={handlePointerDown}
@@ -803,7 +1037,7 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
                   left: `${overlayPos.x * 100}%`,
                   top: `${overlayPos.y * 100}%`,
                   transform: 'translate(-50%, -50%)',
-                  width: '84%',
+                  width: '87%',
                   color: textTone === 'white' ? '#FFFFFF' : '#0A0A0A',
                   filter:
                     textTone === 'white'
@@ -816,61 +1050,31 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
                     : 'cursor-grab transition-[left,top,color,filter] duration-200 ease-out'
                 }`}
               >
-                {/* Ligne supérieure : Vrai logo vectoriel officiel [R]EPZY + handle/date */}
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <div className="inline-flex items-center gap-0.5 shrink-0">
-                    <svg
-                      viewBox="0 0 214 179"
-                      fill="none"
-                      xmlns="http://www.w3.org/2000/svg"
-                      aria-hidden="true"
-                      className="h-[18px] sm:h-[22px] w-auto shrink-0"
-                    >
-                      <g fill="#4EE388">
-                        {REPZY_LOGO_PATHS.map((d) => (
-                          <path key={d} d={d} />
-                        ))}
-                      </g>
-                    </svg>
-                    <span
-                      style={{
-                        color: textTone === 'white' ? '#FFFFFF' : '#0A0A0A',
-                      }}
-                      className="font-brand font-bold tracking-wider uppercase leading-none translate-y-[0.5px] text-[15px] sm:text-[18px]"
-                    >
-                      EPZY
-                    </span>
-                    {displayStats.isVerified && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-[#4EE388] text-black text-[9px] sm:text-[10px] font-black tracking-wide uppercase leading-none">
-                        ✓ VÉRIFIÉ
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    style={{
-                      color:
-                        textTone === 'white'
-                          ? 'rgba(255, 255, 255, 0.88)'
-                          : 'rgba(10, 10, 10, 0.82)',
-                    }}
-                    className="text-[10px] sm:text-xs font-bold truncate"
-                  >
-                    {displayStats.subtitle}
-                  </span>
-                </div>
+                {/* Date + titre de la séance */}
+                <p
+                  style={{
+                    color:
+                      textTone === 'white'
+                        ? 'rgba(255, 255, 255, 0.90)'
+                        : 'rgba(10, 10, 10, 0.84)',
+                  }}
+                  className="text-[10px] font-bold truncate mb-1"
+                >
+                  {activity.dateISO} · {activity.title}
+                </p>
 
                 {/* Corps : Stats à gauche + Tracé GPS vectoriel à droite */}
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center justify-between gap-2.5">
                   <div className="min-w-0 flex-1 space-y-1.5 tabular-nums">
                     <div>
-                      <p className="text-[9px] sm:text-[10px] font-extrabold tracking-widest uppercase text-[#4EE388] leading-none">
+                      <p className="text-[9px] font-extrabold tracking-widest uppercase text-[#4EE388] leading-none">
                         {displayStats.primaryLabel}
                       </p>
                       <p
                         style={{
                           color: textTone === 'white' ? '#FFFFFF' : '#0A0A0A',
                         }}
-                        className="text-2xl sm:text-3xl font-black leading-tight truncate"
+                        className="text-2xl sm:text-[26px] font-black leading-tight truncate"
                       >
                         {displayStats.primaryValue}
                       </p>
@@ -886,7 +1090,7 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
                                   ? 'rgba(255, 255, 255, 0.78)'
                                   : 'rgba(10, 10, 10, 0.72)',
                             }}
-                            className="text-[9px] font-bold tracking-wider uppercase leading-none"
+                            className="text-[8px] font-bold tracking-wider uppercase leading-none"
                           >
                             {s.label}
                           </p>
@@ -901,7 +1105,7 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
                                         : '#0A0A0A',
                                   }
                             }
-                            className="text-sm sm:text-base font-extrabold leading-snug truncate"
+                            className="text-sm font-extrabold leading-snug truncate"
                           >
                             {s.value}
                           </p>
@@ -912,7 +1116,7 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
 
                   {/* Tracé GPS réel (ou tracé stylisé si course manuelle) */}
                   {displayStats.isCardio && (
-                    <div className="w-20 h-20 sm:w-24 sm:h-24 shrink-0 flex items-center justify-center">
+                    <div className="w-[72px] h-[72px] shrink-0 flex items-center justify-center">
                       <svg
                         viewBox="0 0 100 100"
                         className="w-full h-full overflow-visible"
@@ -968,12 +1172,12 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
             </div>
           </div>
 
-          {/* Raccourcis position + Sélecteur exclusif couleur du texte (Blanc / Noir) */}
+          {/* Raccourcis position + Bouton Éclaircir + Sélecteur couleur du texte (Blanc / Noir) */}
           <div className="flex flex-wrap items-center gap-2">
             <div
               role="group"
               aria-label="Position rapide du bloc statistiques"
-              className="flex-1 min-w-[190px] grid grid-cols-3 p-1 rounded-2xl bg-[var(--bg-main)] border border-[var(--border-subtle)]"
+              className="flex-1 min-w-[180px] grid grid-cols-3 p-1 rounded-2xl bg-[var(--bg-main)] border border-[var(--border-subtle)]"
             >
               {PRESET_POSITIONS.map((preset) => {
                 const isNear =
@@ -997,6 +1201,20 @@ export const ActivityPhotoComposer: React.FC<ActivityPhotoComposerProps> = ({
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              aria-pressed={brightenPhoto}
+              onClick={() => setBrightenPhoto((prev) => !prev)}
+              className={`min-h-11 px-3 rounded-2xl border text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 repzy-press cursor-pointer whitespace-nowrap shrink-0 transition ${
+                brightenPhoto
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+                  : 'bg-[var(--bg-main)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5 shrink-0" />
+              Éclaircir
+            </button>
 
             <div
               role="radiogroup"

@@ -147,15 +147,13 @@ export const CardioTab: React.FC<CardioTabProps> = ({
   const [goalDurationMin, setGoalDurationMin] = useState<number>(30);
   const [kmAlertEnabled, setKmAlertEnabled] = useState<boolean>(true);
   const [voiceCoachEnabled, setVoiceCoachEnabled] = useState<boolean>(false);
-  const [autoPauseEnabled, setAutoPauseEnabled] = useState<boolean>(true);
 
-  // État GPS (calibrage Apple Forme / Strava)
+  // État GPS (calibrage haute précision, pause 100 % manuelle)
   const [gpsStatus, setGpsStatus] = useState<
     'idle' | 'ready' | 'denied' | 'unsupported'
   >('idle');
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
   const [gpsLocked, setGpsLocked] = useState<boolean>(false);
-  const [isAutoPaused, setIsAutoPaused] = useState<boolean>(false);
   const [rollingPaceFormatted, setRollingPaceFormatted] =
     useState<string>(`--'--"/km`);
   const [rollingSpeedKmh, setRollingSpeedKmh] = useState<number>(0);
@@ -180,9 +178,10 @@ export const CardioTab: React.FC<CardioTabProps> = ({
   const [pipActive, setPipActive] = useState<boolean>(false);
   const [pipNotice, setPipNotice] = useState<string | null>(null);
 
-  // Refs internes pour suivi précis hors-veille + moteur géodésique 5 étapes
-  const activeSegmentStartMsRef = useRef<number | null>(null);
-  const accumulatedSecondsRef = useRef<number>(0);
+  // Refs internes basées sur l'horloge système réelle (Date.now() - startTime - totalPausedMs)
+  const runStartMsRef = useRef<number | null>(null);
+  const pauseStartMsRef = useRef<number | null>(null);
+  const totalPausedMsRef = useRef<number>(0);
   const gpsTrackerRef = useRef<PrecisionGpsTracker | null>(null);
   const watchIdRef = useRef<number | null>(null);
   const lastAnnouncedKmRef = useRef<number>(0);
@@ -196,19 +195,26 @@ export const CardioTab: React.FC<CardioTabProps> = ({
 
   const activityMeta = CARDIO_ACTIVITIES[activity];
   const isManual = !activityMeta.usesGps || manualFallback;
-  const effectivePaused = isPaused || isAutoPaused;
   const gpsSignalMeta = useMemo(
     () => getGpsSignalQuality(gpsAccuracy, gpsLocked),
     [gpsAccuracy, gpsLocked]
   );
 
-  // Synchronise le réglage Auto-Pause avec le tracker GPS actif
-  useEffect(() => {
-    gpsTrackerRef.current?.setAutoPauseEnabled(autoPauseEnabled);
-    if (!autoPauseEnabled && isAutoPaused) {
-      setIsAutoPaused(false);
-    }
-  }, [autoPauseEnabled, isAutoPaused]);
+  // Calcul exact du temps écoulé depuis l'horloge système réelle (0 gel en arrière-plan)
+  const computeElapsedSeconds = useCallback((nowMs = Date.now()): number => {
+    if (runStartMsRef.current === null) return 0;
+    const activePauseMs =
+      pauseStartMsRef.current !== null
+        ? Math.max(0, nowMs - pauseStartMsRef.current)
+        : 0;
+    return Math.max(
+      0,
+      Math.floor(
+        (nowMs - runStartMsRef.current - totalPausedMsRef.current - activePauseMs) /
+          1000
+      )
+    );
+  }, []);
 
   const avgSpeedKmh = useMemo(
     () => calculateSpeedKmh(elapsedSeconds, distanceKm),
@@ -250,7 +256,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({
           setGpsStatus('denied');
           setManualFallback(true);
         },
-        { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
       );
     } catch {
       setGpsStatus('unsupported');
@@ -310,42 +316,31 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     activity,
   ]);
 
-  // Chronomètre global exact (hors veille, figé automatiquement en Auto-Pause)
+  // Chronomètre global exact basé sur Date.now() - startTime - totalPausedMs (pause 100 % manuelle)
   useEffect(() => {
-    if (!isRunning || effectivePaused) {
-      if (isRunning && effectivePaused && activeSegmentStartMsRef.current !== null) {
-        accumulatedSecondsRef.current += Math.floor(
-          (Date.now() - activeSegmentStartMsRef.current) / 1000
-        );
-        activeSegmentStartMsRef.current = null;
-      }
+    if (!isRunning || isPaused) {
       return;
-    }
-    if (activeSegmentStartMsRef.current === null) {
-      activeSegmentStartMsRef.current = Date.now();
     }
 
     const sync = () => {
-      if (activeSegmentStartMsRef.current === null) return;
-      const segSec = Math.floor(
-        (Date.now() - activeSegmentStartMsRef.current) / 1000
-      );
-      setElapsedSeconds(accumulatedSecondsRef.current + segSec);
+      setElapsedSeconds(computeElapsedSeconds(Date.now()));
     };
     sync();
 
     const interval = window.setInterval(sync, 1000);
     const onVis = () => {
-      if (document.visibilityState === 'visible') sync();
+      if (document.visibilityState === 'visible') {
+        sync();
+      }
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [isRunning, effectivePaused]);
+  }, [isRunning, isPaused, computeElapsedSeconds]);
 
-  // Suivi GPS Haute Précision en direct (Apple Forme / Strava : Kalman 2D, Anti-Cold-Start, Doppler, Auto-Pause)
+  // Suivi GPS Haute Précision en direct (Kalman 2D, rattrapage intelligent < 25 km/h, zéro Auto-Pause)
   useEffect(() => {
     if (!isRunning || isPaused || isManual) return;
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
@@ -353,10 +348,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     }
 
     if (!gpsTrackerRef.current) {
-      gpsTrackerRef.current = new PrecisionGpsTracker(
-        activity,
-        autoPauseEnabled
-      );
+      gpsTrackerRef.current = new PrecisionGpsTracker(activity);
     }
 
     try {
@@ -377,26 +369,26 @@ export const CardioTab: React.FC<CardioTabProps> = ({
 
           const step = tracker.processPoint(point);
           setGpsLocked(step.isLocked);
-          setIsAutoPaused(step.isAutoPaused);
           setRollingPaceFormatted(step.rollingPaceFormatted);
           setRollingSpeedKmh(step.rollingSpeedKmh);
 
           if (step.accepted) {
-            if (step.deltaKm > 0) {
-              setDistanceKm(step.totalDistanceKm);
-            }
+            setDistanceKm(step.totalDistanceKm);
             if (step.filteredPoint) {
               setRoutePoints((prev) => [
-                ...prev.slice(-400),
+                ...prev.slice(-3000),
                 step.filteredPoint!,
               ]);
             }
           }
         },
-        () => {
-          setGpsStatus('denied');
+        (err) => {
+          if (err?.code === 1) {
+            setGpsStatus('denied');
+          }
+          // Pour timeout/position temporairement indisponible : on reste en recherche silencieuse sans bloquer
         },
-        { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+        { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
       );
       watchIdRef.current = id;
     } catch {
@@ -413,7 +405,7 @@ export const CardioTab: React.FC<CardioTabProps> = ({
         watchIdRef.current = null;
       }
     };
-  }, [isRunning, isPaused, isManual, activity, autoPauseEnabled]);
+  }, [isRunning, isPaused, isManual, activity]);
 
   // Screen Wake Lock pendant sortie active ou Mode OLED
   useEffect(() => {
@@ -512,28 +504,28 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     activityMeta,
   ]);
 
-  // Pause / Reprise (sans toucher au focus audio du téléphone)
+  // Pause / Reprise 100 % manuelle (sans toucher au focus audio du téléphone)
   const handleTogglePause = useCallback(() => {
     setIsPaused((prev) => {
+      const now = Date.now();
       if (!prev) {
-        // Passage en pause
-        if (activeSegmentStartMsRef.current !== null) {
-          accumulatedSecondsRef.current += Math.floor(
-            (Date.now() - activeSegmentStartMsRef.current) / 1000
-          );
-          activeSegmentStartMsRef.current = null;
-        }
+        // Passage en pause manuelle
+        pauseStartMsRef.current = now;
+        setElapsedSeconds(computeElapsedSeconds(now));
         return true;
       } else {
-        // Reprise
-        activeSegmentStartMsRef.current = Date.now();
+        // Reprise manuelle
+        if (pauseStartMsRef.current !== null) {
+          totalPausedMsRef.current += Math.max(0, now - pauseStartMsRef.current);
+          pauseStartMsRef.current = null;
+        }
+        setElapsedSeconds(computeElapsedSeconds(now));
         gpsTrackerRef.current?.resetSegmentOnResume();
         setGpsLocked(false);
-        setIsAutoPaused(false);
         return false;
       }
     });
-  }, []);
+  }, [computeElapsedSeconds]);
 
   const handleStartRun = () => {
     const now = Date.now();
@@ -543,11 +535,11 @@ export const CardioTab: React.FC<CardioTabProps> = ({
     setRoutePoints([]);
     setSplits([]);
     setConfirmFinish(false);
-    accumulatedSecondsRef.current = 0;
-    activeSegmentStartMsRef.current = now;
-    gpsTrackerRef.current = new PrecisionGpsTracker(activity, autoPauseEnabled);
+    runStartMsRef.current = now;
+    pauseStartMsRef.current = null;
+    totalPausedMsRef.current = 0;
+    gpsTrackerRef.current = new PrecisionGpsTracker(activity);
     setGpsLocked(false);
-    setIsAutoPaused(false);
     setRollingPaceFormatted(`--'--"/km`);
     setRollingSpeedKmh(0);
     lastAnnouncedKmRef.current = 0;
@@ -602,8 +594,10 @@ export const CardioTab: React.FC<CardioTabProps> = ({
   };
 
   const handleFinishRun = async () => {
-    const endedAt = new Date().toISOString();
-    const finalSeconds = Math.max(1, elapsedSeconds);
+    const nowMs = Date.now();
+    const endedAt = new Date(nowMs).toISOString();
+    const exactSeconds = computeElapsedSeconds(nowMs);
+    const finalSeconds = Math.max(1, exactSeconds || elapsedSeconds);
     const finalDistance = Math.round(distanceKm * 100) / 100;
     const finalSpeed = calculateSpeedKmh(finalSeconds, finalDistance);
     const finalPace = formatPaceMinPerKm(finalSeconds, finalDistance);
@@ -637,8 +631,16 @@ export const CardioTab: React.FC<CardioTabProps> = ({
       // Ignore
     }
 
-    await storageService.saveCardioSession(record);
-    await onCardioSaved();
+    try {
+      await storageService.saveCardioSession(record);
+    } catch {
+      // Fallback silencieux si IndexedDB est bloqué
+    }
+    try {
+      await onCardioSaved();
+    } catch {
+      // Ignore refresh error
+    }
 
     setIsRunning(false);
     setIsPaused(false);
@@ -842,23 +844,45 @@ export const CardioTab: React.FC<CardioTabProps> = ({
                 )}
               </div>
 
-              {/* Ligne 2 : Signal GPS */}
+              {/* Ligne 2 : Indicateur Signal GPS (Vert <= 20m, Orange 20-50m, Rouge > 50m / attente) */}
               <div className="p-3.5 flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-sm font-semibold flex items-center gap-1.5">
-                    <Radio className="w-4 h-4 text-[#4EE388]" />
-                    Signal GPS
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold flex items-center gap-2">
+                    <Radio className="w-4 h-4 text-[#4EE388] shrink-0" />
+                    <span>Signal GPS</span>
+                    {activityMeta.usesGps && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums ${
+                          gpsSignalMeta.quality === 'optimal'
+                            ? 'bg-[#4EE388]/15 text-[#4EE388]'
+                            : gpsSignalMeta.quality === 'medium'
+                              ? 'bg-amber-500/15 text-amber-400'
+                              : 'bg-red-500/15 text-red-400'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            gpsSignalMeta.quality === 'optimal'
+                              ? 'bg-[#4EE388]'
+                              : gpsSignalMeta.quality === 'medium'
+                                ? 'bg-amber-400'
+                                : 'bg-red-400 animate-pulse'
+                          }`}
+                        />
+                        {gpsSignalMeta.label}
+                      </span>
+                    )}
                   </p>
                   <p className="text-xs text-[var(--text-secondary)] mt-0.5 tabular-nums">
                     {!activityMeta.usesGps
                       ? 'Mode Intérieur (saisie manuelle des km)'
                       : gpsStatus === 'ready'
-                        ? `Prêt • Précision ±${gpsAccuracy ?? 10} m`
+                        ? `Précision actuelle ±${gpsAccuracy ?? 10} m`
                         : gpsStatus === 'denied'
                           ? 'GPS refusé — bascule automatique en mode manuel'
                           : gpsStatus === 'unsupported'
                             ? 'GPS indisponible — mode manuel actif'
-                            : 'Appuie pour vérifier le signal GPS'}
+                            : 'Appuie sur Tester GPS avant de partir'}
                   </p>
                 </div>
                 {activityMeta.usesGps && (
@@ -903,26 +927,6 @@ export const CardioTab: React.FC<CardioTabProps> = ({
                   label="Activer le coach vocal"
                 />
               </div>
-
-              {/* Ligne 5 : Auto-Pause à l'arrêt (Méthode Apple Forme / Strava) */}
-              {activityMeta.usesGps && (
-                <div className="p-3.5 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold">
-                      Auto-Pause à l’arrêt
-                    </p>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      Fige chrono et km après 4 s d’immobilité, reprend dès que
-                      tu repars
-                    </p>
-                  </div>
-                  <IosToggle
-                    checked={autoPauseEnabled}
-                    onChange={setAutoPauseEnabled}
-                    label="Activer l'auto-pause à l'arrêt"
-                  />
-                </div>
-              )}
             </div>
           </section>
 
@@ -958,37 +962,42 @@ export const CardioTab: React.FC<CardioTabProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
                 className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-black tracking-wide ${
-                  isAutoPaused
-                    ? 'bg-[var(--warning)]/15 text-[var(--warning)]'
-                    : !isPaused
-                      ? 'bg-[var(--accent-soft)] text-[#4EE388] repzy-pulse-glow'
-                      : 'bg-[var(--accent-soft)] text-[#4EE388]'
+                  isPaused
+                    ? 'bg-amber-500/15 text-amber-400'
+                    : 'bg-[var(--accent-soft)] text-[#4EE388] repzy-pulse-glow'
                 }`}
               >
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    isAutoPaused
-                      ? 'bg-[var(--warning)]'
+                    isPaused
+                      ? 'bg-amber-400'
                       : 'bg-[#4EE388] animate-pulse'
                   }`}
                 />
-                {isPaused
-                  ? 'EN PAUSE'
-                  : isAutoPaused
-                    ? 'AUTO-PAUSE · À L’ARRÊT'
-                    : activityMeta.label.toUpperCase()}
+                {isPaused ? 'EN PAUSE' : activityMeta.label.toUpperCase()}
               </span>
               <span
-                className={`text-[11px] font-bold px-2 py-0.5 rounded-full tabular-nums ${
+                className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular-nums ${
                   isManual
                     ? 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                     : gpsSignalMeta.quality === 'optimal'
                       ? 'bg-[#4EE388]/15 text-[#4EE388]'
                       : gpsSignalMeta.quality === 'medium'
-                        ? 'bg-[var(--warning)]/15 text-[var(--warning)]'
-                        : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                        ? 'bg-amber-500/15 text-amber-400'
+                        : 'bg-red-500/15 text-red-400'
                 }`}
               >
+                {!isManual && (
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      gpsSignalMeta.quality === 'optimal'
+                        ? 'bg-[#4EE388]'
+                        : gpsSignalMeta.quality === 'medium'
+                          ? 'bg-amber-400'
+                          : 'bg-red-400 animate-pulse'
+                    }`}
+                  />
+                )}
                 {isManual
                   ? 'Mode Manuel'
                   : gpsAccuracy !== null
@@ -1042,8 +1051,8 @@ export const CardioTab: React.FC<CardioTabProps> = ({
               <div className="p-2.5 rounded-xl bg-[var(--bg-main)] border border-[var(--border-subtle)] min-w-0">
                 <span className="text-[10px] uppercase text-[var(--text-secondary)] block truncate">
                   {activityMeta.primaryMetric === 'speed'
-                    ? 'Vitesse (20s)'
-                    : 'Allure (20s)'}
+                    ? 'Vitesse (direct)'
+                    : 'Allure (direct)'}
                 </span>
                 <strong className="text-sm sm:text-base font-black mt-0.5 block text-[#4EE388] truncate">
                   {activityMeta.primaryMetric === 'speed'
